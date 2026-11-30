@@ -532,13 +532,14 @@ exports.getArsipList = async (req, res) => {
   try {
     const cabangQ = req.cabangFilter || {};
     const now     = new Date();
-    const bulanIni = new Date(now.getFullYear(), now.getMonth(), 1);
+    const TZ_OFFSET = 7 * 60 * 60 * 1000;
+    const bulanIni = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1) - TZ_OFFSET);
 
     // Aggregate transaksi per bulan (berdasarkan completedAt, bulan selain bulan berjalan)
     const result = await ServiceTransaction.aggregate([
       { $match: { isVoid: { $ne: true }, status: { $in: ['diambil', 'batal'] }, completedAt: { $lt: bulanIni, $ne: null }, ...cabangQ } },
       { $group: {
-        _id: { tahun: { $year: '$completedAt' }, bulan: { $month: '$completedAt' } },
+        _id: { tahun: { $year: { date: '$completedAt', timezone: 'Asia/Jakarta' } }, bulan: { $month: { date: '$completedAt', timezone: 'Asia/Jakarta' } } },
         jumlahTx: { $sum: 1 },
         omset: { $sum: { $cond: ['$isPaid', '$totalCost', 0] } },
         laba:  { $sum: { $cond: ['$isPaid', '$profit',   0] } },
@@ -563,8 +564,9 @@ exports.getArsipDetail = async (req, res) => {
     const cabangQ = req.cabangFilter || {};
     const bulan   = parseInt(req.params.bulan);
     const tahun   = parseInt(req.params.tahun);
-    const start   = new Date(tahun, bulan - 1, 1, 0, 0, 0, 0);
-    const end     = new Date(tahun, bulan, 0, 23, 59, 59, 999);
+    const TZ_OFFSET = 7 * 60 * 60 * 1000;
+    const start   = new Date(Date.UTC(tahun, bulan - 1, 1) - TZ_OFFSET);
+    const end     = new Date(Date.UTC(tahun, bulan, 1) - TZ_OFFSET - 1);
 
     const txs = await ServiceTransaction.find({
       isVoid: { $ne: true },

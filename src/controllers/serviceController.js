@@ -353,7 +353,7 @@ exports.getSummary = async (req, res) => {
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ]),
       ServiceFinance.aggregate([
-        { $match: { ...finQuery, type: 'pemasukan' } },
+        { $match: { ...finQuery, type: 'pemasukan', isAuto: { $ne: true } } },
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ]),
       ServiceTransaction.aggregate([

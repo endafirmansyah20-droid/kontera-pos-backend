@@ -178,6 +178,30 @@ exports.update = async (req, res) => {
       } catch(e) { console.error('Gagal beri poin service:', e.message); }
     }
 
+    // Auto-create ServiceFinance pemasukan saat status jadi 'diambil' (baru transisi)
+    if (status === 'diambil' && wasNotDiambil && doc.totalCost > 0) {
+      try {
+        const existing = await ServiceFinance.findOne({
+          serviceTransactionRef: doc._id,
+          type: 'pemasukan',
+          isAuto: true,
+        });
+        if (!existing) {
+          await ServiceFinance.create({
+            type: 'pemasukan',
+            amount: doc.totalCost,
+            description: `${doc.invoiceNumber} - ${doc.customerName || 'Pelanggan'}`,
+            category: 'servis',
+            date: doc.paidAt || new Date(),
+            createdBy: req.user._id,
+            cabang: doc.cabang,
+            isAuto: true,
+            serviceTransactionRef: doc._id,
+          });
+        }
+      } catch(e) { console.error('Gagal buat pemasukan servis otomatis:', e.message); }
+    }
+
     res.json({ success: true, data: doc });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };

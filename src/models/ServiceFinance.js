@@ -10,6 +10,8 @@ const serviceFinanceSchema = new mongoose.Schema({
   isArchived:  { type: Boolean, default: false },
   notes:       { type: String, default: '' },
   cabang: { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang', index: true },
+  isAuto:      { type: Boolean, default: false },
+  serviceTransactionRef: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceTransaction', default: null },
 }, { timestamps: true });
 
 module.exports = mongoose.model('ServiceFinance', serviceFinanceSchema);

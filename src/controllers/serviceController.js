@@ -406,8 +406,9 @@ exports.getClosingPreview = async (req, res) => {
     // Support pilih bulan/tahun manual via query param
     const bulan   = parseInt(req.query.bulan)  || now.getMonth() + 1;
     const tahun   = parseInt(req.query.tahun)  || now.getFullYear();
-    const start   = new Date(tahun, bulan - 1, 1, 0, 0, 0, 0);
-    const end     = new Date(tahun, bulan, 0, 23, 59, 59, 999);
+    const TZ_OFFSET = 7 * 60 * 60 * 1000;
+    const start   = new Date(Date.UTC(tahun, bulan - 1, 1) - TZ_OFFSET);
+    const end     = new Date(Date.UTC(tahun, bulan, 1) - TZ_OFFSET - 1);
 
     // Cek apakah bulan ini sudah pernah di-closing
     const existing = await ServiceClosing.findOne({ bulan, tahun, ...cabangQ });
@@ -456,8 +457,9 @@ exports.doClosing = async (req, res) => {
     // Support pilih bulan/tahun manual via body
     const bulan    = parseInt(req.body.bulan)  || now.getMonth() + 1;
     const tahun    = parseInt(req.body.tahun)  || now.getFullYear();
-    const start    = new Date(tahun, bulan - 1, 1, 0, 0, 0, 0);
-    const end      = new Date(tahun, bulan, 0, 23, 59, 59, 999);
+    const TZ_OFFSET = 7 * 60 * 60 * 1000;
+    const start    = new Date(Date.UTC(tahun, bulan - 1, 1) - TZ_OFFSET);
+    const end      = new Date(Date.UTC(tahun, bulan, 1) - TZ_OFFSET - 1);
 
     // Cek duplikat closing
     const existing = await ServiceClosing.findOne({ bulan, tahun, ...cabangQ });
@@ -602,12 +604,13 @@ exports.getArsipKeuanganList = async (req, res) => {
   try {
     const cabangQ  = req.cabangFilter || {};
     const now      = new Date();
-    const bulanIni = new Date(now.getFullYear(), now.getMonth(), 1);
+    const TZ_OFFSET = 7 * 60 * 60 * 1000;
+    const bulanIni = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1) - TZ_OFFSET);
 
     const result = await ServiceFinance.aggregate([
       { $match: { date: { $lt: bulanIni }, ...cabangQ } },
       { $group: {
-        _id: { tahun: { $year: '$date' }, bulan: { $month: '$date' } },
+        _id: { tahun: { $year: { date: '$date', timezone: 'Asia/Jakarta' } }, bulan: { $month: { date: '$date', timezone: 'Asia/Jakarta' } } },
         jumlahCatatan:    { $sum: 1 },
         totalPemasukan:   { $sum: { $cond: [{ $eq: ['$type', 'pemasukan'] },   '$amount', 0] } },
         totalPengeluaran: { $sum: { $cond: [{ $eq: ['$type', 'pengeluaran'] }, '$amount', 0] } },
@@ -636,8 +639,9 @@ exports.getArsipKeuanganDetail = async (req, res) => {
     const tahun   = parseInt(req.query.tahun);
     if (!bulan || !tahun) return res.status(400).json({ success: false, message: 'bulan dan tahun wajib diisi' });
 
-    const start = new Date(tahun, bulan - 1, 1, 0, 0, 0, 0);
-    const end   = new Date(tahun, bulan, 0, 23, 59, 59, 999);
+    const TZ_OFFSET = 7 * 60 * 60 * 1000;
+    const start = new Date(Date.UTC(tahun, bulan - 1, 1) - TZ_OFFSET);
+    const end   = new Date(Date.UTC(tahun, bulan, 1) - TZ_OFFSET - 1);
 
     const data = await ServiceFinance.find({ date: { $gte: start, $lte: end }, ...cabangQ })
       .sort({ date: -1 })

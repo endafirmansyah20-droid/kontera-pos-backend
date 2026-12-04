@@ -327,17 +327,87 @@ exports.createClosing = async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
+// ── Helper bulan berbasis WIB (UTC+7) ─────────────────────
+const TZ_OFFSET = 7 * 60 * 60 * 1000;
+const NAMA_BULAN = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+const ARSIP_MAKS_BULAN = 3;
+
+// Tahun & bulan (0-11) saat ini menurut WIB
+const bulanIniWIB = () => {
+  const wib = new Date(Date.now() + TZ_OFFSET);
+  return { tahun: wib.getUTCFullYear(), bulan0: wib.getUTCMonth() };
+};
+// Awal bulan (jam 00:00 WIB) dalam UTC. bulan0 boleh negatif / > 11 (Date.UTC menormalkan)
+const awalBulanWIB = (tahun, bulan0) => new Date(Date.UTC(tahun, bulan0, 1) - TZ_OFFSET);
+
 exports.getRiwayat = async (req, res) => {
   try {
     const { page = 1, limit = 50, type } = req.query;
     const skip = (page - 1) * limit;
     const cabangQ = req.cabangFilter || {};
-    const query = { ...cabangQ, ...(type && type !== 'semua' ? { type } : {}) };
+    // Hanya closing bulan berjalan (WIB); bulan sebelumnya ada di /arsip
+    const { tahun, bulan0 } = bulanIniWIB();
+    const query = {
+      ...cabangQ,
+      ...(type && type !== 'semua' ? { type } : {}),
+      createdAt: { $gte: awalBulanWIB(tahun, bulan0), $lt: awalBulanWIB(tahun, bulan0 + 1) },
+    };
     const [data, total] = await Promise.all([
       ClosingKas.find(query).sort('-createdAt').skip(skip).limit(Number(limit)),
       ClosingKas.countDocuments(query)
     ]);
     res.json({ success: true, data, total, pages: Math.ceil(total / limit) });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+};
+
+// GET /arsip — closing bulan-bulan sebelumnya, dikelompokkan per bulan.
+// Hanya 3 bulan terakhir (sebelum bulan ini) yang ditampilkan; data lebih lama
+// tetap tersimpan di database, hanya tidak ditampilkan.
+exports.getArsipClosing = async (req, res) => {
+  try {
+    const { type } = req.query;
+    const cabangQ = req.cabangFilter || {};
+    const { tahun, bulan0 } = bulanIniWIB();
+
+    const query = {
+      ...cabangQ,
+      ...(type && type !== 'semua' ? { type } : {}),
+      createdAt: {
+        $gte: awalBulanWIB(tahun, bulan0 - ARSIP_MAKS_BULAN),
+        $lt:  awalBulanWIB(tahun, bulan0),
+      },
+    };
+    const docs = await ClosingKas.find(query).sort('-createdAt');
+
+    // Siapkan grup untuk tiap bulan (terbaru dulu), termasuk bulan tanpa data
+    const groups = [];
+    const byKey = {};
+    for (let i = 1; i <= ARSIP_MAKS_BULAN; i++) {
+      const d = new Date(Date.UTC(tahun, bulan0 - i, 1));
+      const g = {
+        tahun: d.getUTCFullYear(),
+        bulan: d.getUTCMonth() + 1,
+        label: `${NAMA_BULAN[d.getUTCMonth()]} ${d.getUTCFullYear()}`,
+        jumlah: 0,
+        totalCashPlus: 0,
+        totalCashMinus: 0,
+        items: [],
+      };
+      groups.push(g);
+      byKey[`${g.tahun}-${g.bulan}`] = g;
+    }
+
+    for (const doc of docs) {
+      const wib = new Date(doc.createdAt.getTime() + TZ_OFFSET);
+      const g = byKey[`${wib.getUTCFullYear()}-${wib.getUTCMonth() + 1}`];
+      if (!g) continue;
+      g.items.push(doc);
+      g.jumlah += 1;
+      g.totalCashPlus  += doc.cashPlus  || 0;
+      g.totalCashMinus += doc.cashMinus || 0;
+    }
+
+    res.json({ success: true, data: groups });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 

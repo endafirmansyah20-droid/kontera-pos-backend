@@ -202,6 +202,16 @@ exports.update = async (req, res) => {
       } catch(e) { console.error('Gagal buat pemasukan servis otomatis:', e.message); }
     }
 
+    // Hapus pemasukan auto saat status mundur dari 'diambil' ke status lain
+    if (!wasNotDiambil && status !== undefined && status !== 'diambil') {
+      try {
+        await ServiceFinance.deleteMany({
+          serviceTransactionRef: doc._id,
+          isAuto: true,
+        });
+      } catch(e) { console.error('Gagal hapus pemasukan servis otomatis:', e.message); }
+    }
+
     res.json({ success: true, data: doc });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };

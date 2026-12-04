@@ -167,6 +167,9 @@ exports.update = async (req, res) => {
     }
 
     const wasNotDiambil = doc.status !== 'diambil';
+    // Simpan nilai lama untuk hitung poin yang dulu diberikan saat 'diambil'
+    const prevTotalCost  = doc.totalCost;
+    const prevCustomerId = doc.customerId;
     Object.assign(doc, req.body);
     await doc.save();
 
@@ -216,6 +219,20 @@ exports.update = async (req, res) => {
           isAuto: true,
         });
       } catch(e) { console.error('Gagal hapus pemasukan servis otomatis:', e.message); }
+
+      // Tarik kembali poin member yang diberikan saat 'diambil'
+      if (prevCustomerId) {
+        try {
+          const settings   = await Settings.findOne({ cabang: doc.cabang });
+          const pointPer   = settings?.pointSettings?.pointPerRupiah || 50;
+          const earnPoints = Math.floor(prevTotalCost / pointPer);
+          if (earnPoints > 0) {
+            await Customer.findByIdAndUpdate(prevCustomerId, {
+              $inc: { points: -earnPoints, totalPoints: -earnPoints }
+            });
+          }
+        } catch(e) { console.error('Gagal tarik poin service:', e.message); }
+      }
     }
 
     res.json({ success: true, data: doc });

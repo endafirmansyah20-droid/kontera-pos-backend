@@ -160,6 +160,12 @@ exports.update = async (req, res) => {
       req.body.completedAt = (status === 'diambil' || status === 'batal') ? new Date() : null;
     }
 
+    // Status mundur dari 'diambil' → reset status bayar
+    if (doc.status === 'diambil' && status !== undefined && status !== 'diambil') {
+      req.body.isPaid = false;
+      req.body.paidAt = null;
+    }
+
     const wasNotDiambil = doc.status !== 'diambil';
     Object.assign(doc, req.body);
     await doc.save();
@@ -363,7 +369,7 @@ exports.getSummary = async (req, res) => {
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ]),
       ServiceFinance.aggregate([
-        { $match: { ...finQuery, type: 'pemasukan', isAuto: { $ne: true } } },
+        { $match: { ...finQuery, type: 'pemasukan' } },
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ]),
       ServiceTransaction.aggregate([
@@ -376,8 +382,8 @@ exports.getSummary = async (req, res) => {
     const labaKotor    = txs.reduce((s, t) => s + t.profit, 0);
     const totalExpense = expenses[0]?.total || 0;
     const totalIncome  = incomes[0]?.total  || 0;
-    // Kas Tunai = omset + pemasukan - pengeluaran
-    const kasTunai     = omset + totalIncome - totalExpense;
+    // Kas Tunai = semua pemasukan ServiceFinance (auto + manual) - pengeluaran
+    const kasTunai     = totalIncome - totalExpense;
     // Laba Bersih = omset - pengeluaran (pemasukan tidak ikut laba)
     const labaBersih   = omset - totalExpense;
 
@@ -387,7 +393,7 @@ exports.getSummary = async (req, res) => {
     res.json({
       success: true,
       data: {
-        omset: kasTunai,       // Kas Tunai = omset + pemasukan - pengeluaran
+        omset: kasTunai,       // Kas Tunai = pemasukan ServiceFinance - pengeluaran
         omsetMurni: omset,     // Omset murni dari transaksi saja
         labaKotor, totalExpense, totalIncome, labaBersih,
         jumlahTx: txs.length,

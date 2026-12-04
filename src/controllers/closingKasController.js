@@ -1,5 +1,6 @@
 const ClosingKas = require('../models/ClosingKas');
 const KasSummary = require('../models/KasSummary');
+const KasSnapshot = require('../models/KasSnapshot');
 const Transaction = require('../models/Transaction');
 const { Finance, StockLog } = require('../models/index');
 const Saldo = require('../models/Saldo');
@@ -12,6 +13,47 @@ const getKasSummary = async (cabangId = null) => {
   let ks = await KasSummary.findOne(q);
   if (!ks) ks = await KasSummary.create({ totalCashPlus: 0, totalCashMinus: 0, cabang: cabangId || null });
   return ks;
+};
+
+// Auto tutup buku bulanan: jika sudah ganti bulan (WIB) sejak reset terakhir,
+// simpan snapshot Cash Plus/Minus untuk bulan reset terakhir, lalu reset ke 0.
+// Bulan-bulan yang terlewat di antaranya tidak dibuat (angkanya tidak bisa diketahui).
+const autoSnapshotIfNewMonth = async (cabangId = null) => {
+  const ks = await getKasSummary(cabangId);
+  const nowWIB = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const bulanSekarang = nowWIB.getUTCMonth();
+  const tahunSekarang = nowWIB.getUTCFullYear();
+
+  const lastReset = ks.lastResetCashMinus || ks.createdAt;
+  const lastResetWIB = new Date(lastReset.getTime() + 7 * 60 * 60 * 1000);
+  const bulanTerakhir = lastResetWIB.getUTCMonth();
+  const tahunTerakhir = lastResetWIB.getUTCFullYear();
+
+  const sudahGantiBulan = tahunSekarang > tahunTerakhir ||
+    (tahunSekarang === tahunTerakhir && bulanSekarang > bulanTerakhir);
+
+  if (sudahGantiBulan) {
+    const existing = await KasSnapshot.findOne({
+      cabang: cabangId || null,
+      bulan: bulanTerakhir,
+      tahun: tahunTerakhir
+    });
+    if (!existing) {
+      await KasSnapshot.create({
+        cabang: cabangId || null,
+        bulan: bulanTerakhir,
+        tahun: tahunTerakhir,
+        totalCashMinus: ks.totalCashMinus,
+        totalCashPlus: ks.totalCashPlus,
+      });
+    }
+    ks.totalCashMinus = 0;
+    ks.totalCashPlus = 0;
+    ks.lastResetCashMinus = new Date();
+    await ks.save();
+    return true;
+  }
+  return false;
 };
 
 exports.getSummaryHariIni = async (req, res) => {
@@ -223,7 +265,9 @@ exports.createClosing = async (req, res) => {
           // Stok-plus produk TIDAK menambah pool totalCashPlus — tidak ada uang riil
           // yang menyertainya (produk plus terjadi karena salah pilih produk saat input
           // transaksi, bukan uang fisik lebih). Hanya minus riil yang menambah pool.
-          const effectiveCashMinus = Math.max(0, cashMinus - cashPlusUsedAmount);
+          // Tapi stok-plus tetap mengimbangi stok-minus di closing yang sama (salah pilih produk),
+          // jadi yang masuk pool hanya rugi bersih setelah dikurangi stok-plus & Cash Plus yang dipakai.
+          const effectiveCashMinus = Math.max(0, cashMinus - cashPlus - cashPlusUsedAmount);
           if (effectiveCashMinus > 0) ks.totalCashMinus += effectiveCashMinus;
           if (cashPlusUsedAmount > 0) ks.totalCashPlus = Math.max(0, ks.totalCashPlus - cashPlusUsedAmount);
           await ks.save({ session });
@@ -232,7 +276,8 @@ exports.createClosing = async (req, res) => {
             type: 'produk', shift: shift || 'full',
             produkItems: processedItems,
             totalSelisihProduk: processedItems.filter(p => p.selisih !== 0).length,
-            cashPlus, cashMinus, netCash: cashPlus - cashMinus,
+            // netCash = selisih stok bersih setelah ditutup Cash Plus (sama dengan "Net Selisih" di layar)
+            cashPlus, cashMinus, netCash: cashPlus + cashPlusUsedAmount - cashMinus,
             uangPlusSetor: uangPlusSetorAmount,
             uangPlusReset: uangPlusSetorAmount > 0,
             cashPlusUsed: cashPlusUsedAmount,
@@ -430,6 +475,7 @@ exports.getDetail = async (req, res) => {
 exports.getKasSummary = async (req, res) => {
   try {
     const cabangIdForKs = req.user.cabang?._id || req.user.cabang || null;
+    await autoSnapshotIfNewMonth(cabangIdForKs);
     const ks = await getKasSummary(cabangIdForKs);
     res.json({ success: true, data: ks });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -452,5 +498,42 @@ exports.resetCashMinus = async (req, res) => {
       message: `Tutup buku berhasil. Cash Plus Rp ${prevPlus.toLocaleString('id-ID')} & Cash Minus Rp ${prevMinus.toLocaleString('id-ID')} direset ke 0`,
       data: ks
     });
+  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+};
+exports.getKasSnapshotArsip = async (req, res) => {
+  try {
+    const cabangIdForKs = req.user.cabang?._id || req.user.cabang || null;
+    const nowWIB = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const bulanIni = nowWIB.getUTCMonth();
+    const tahunIni = nowWIB.getUTCFullYear();
+
+    const bulanList = [];
+    for (let i = 1; i <= 3; i++) {
+      let b = bulanIni - i;
+      let t = tahunIni;
+      if (b < 0) { b += 12; t--; }
+      bulanList.push({ bulan: b, tahun: t });
+    }
+
+    const q = cabangIdForKs ? { cabang: cabangIdForKs } : { cabang: null };
+    const snapshots = await KasSnapshot.find({
+      ...q,
+      $or: bulanList.map(x => ({ bulan: x.bulan, tahun: x.tahun }))
+    });
+
+    const NAMA_BULAN = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+    const result = bulanList.map(({ bulan, tahun }) => {
+      const snap = snapshots.find(s => s.bulan === bulan && s.tahun === tahun);
+      return {
+        bulan,
+        tahun,
+        label: `${NAMA_BULAN[bulan]} ${tahun}`,
+        totalCashMinus: snap ? snap.totalCashMinus : null,
+        totalCashPlus: snap ? snap.totalCashPlus : null,
+        snapshottedAt: snap ? snap.snapshottedAt : null,
+      };
+    });
+
+    res.json({ success: true, data: result });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };

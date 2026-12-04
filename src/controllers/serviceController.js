@@ -295,7 +295,7 @@ exports.getFinance = async (req, res) => {
         $lte: new Date(now.getFullYear(), now.getMonth()+1, 0, 23, 59, 59, 999)
       };
     }
-    const data = await ServiceFinance.find(query).sort({ date: -1 }).populate('createdBy', 'name');
+    const data = await ServiceFinance.find(query).sort({ createdAt: -1 }).populate('createdBy', 'name');
     res.json({ success: true, data });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };

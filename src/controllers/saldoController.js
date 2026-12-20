@@ -53,10 +53,43 @@ exports.getAllSaldo = async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
-// GET mutasi per akun — 100 terakhir, dalam 1 bulan terakhir
+// GET mutasi per akun.
+// ?page=<n>&limit=<n> → semua riwayat per halaman, terbaru dulu.
+// Tanpa ?page → perilaku lama (100 terakhir bulan ini), dipakai APK versi lama.
 exports.getMutasi = async (req, res) => {
   try {
     const cabangQ = req.cabangFilter || {};
+
+    if (req.query.page !== undefined) {
+      const page  = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+
+      const info = await Saldo.findOne({ akunId: req.params.akunId, ...cabangQ }).select('-mutasi');
+      if (!info) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan' });
+
+      const [hitung] = await Saldo.aggregate([
+        { $match: { _id: info._id } },
+        { $project: { total: { $size: { $ifNull: ['$mutasi', []] } } } }
+      ]);
+      const total = hitung?.total || 0;
+
+      // Mutasi selalu di-$push ke akhir array, jadi halaman 1 = potongan paling belakang.
+      // $slice supaya hanya satu halaman yang diambil, bukan seluruh array.
+      const end   = Math.max(0, total - (page - 1) * limit);
+      const start = Math.max(0, end - limit);
+      let data = [];
+      if (end > start) {
+        const potongan = await Saldo.findOne({ _id: info._id }, { mutasi: { $slice: [start, end - start] } })
+          .populate('mutasi.createdBy', 'name');
+        data = [...(potongan?.mutasi || [])].reverse();
+      }
+
+      return res.json({
+        success: true, data, total, page, pages: Math.max(1, Math.ceil(total / limit)),
+        akun: { namaAkun: info.namaAkun, saldo: info.saldo, icon: info.icon, iconFile: info.iconFile }
+      });
+    }
+
     const akun = await Saldo.findOne({ akunId: req.params.akunId, ...cabangQ })
       .populate('mutasi.createdBy', 'name');
     if (!akun) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan' });

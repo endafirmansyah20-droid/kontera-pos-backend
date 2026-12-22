@@ -6,6 +6,7 @@ router.use(protect);
 router.use(cabangFilterWithOwner);
 router.get('/', ctrl.getProducts);
 router.get('/low-stock', ctrl.getLowStock);
+router.get('/harga-rugi', adminOnly, ctrl.getHargaRugi);
 router.get('/by-code/:code', ctrl.getProductByCode);
 router.post('/', adminOnly, ctrl.createProduct);
 router.put('/:id', adminOnly, ctrl.updateProduct);

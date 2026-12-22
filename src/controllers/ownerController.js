@@ -1840,6 +1840,7 @@ exports.getOwnerNotifications = async (req, res) => {
     const Product            = require('../models/Product');
     const Absensi            = require('../models/Absensi');
     const { Finance }        = require('../models');
+    const { cekHargaRugi }   = require('../utils/hargaRugi');
 
     const owner = req.user;
     const now   = new Date();
@@ -1863,7 +1864,7 @@ exports.getOwnerNotifications = async (req, res) => {
     const cabangMap  = new Map(cabangs.map(c => [String(c._id), c]));
     const cabangName = (id) => cabangMap.get(String(id))?.nama || '-';
 
-    const [subs, lowStock, voids, servicesPending, piutangs, closings, pengajuanIzin, pengajuanLembur] = await Promise.all([
+    const [subs, lowStock, voids, servicesPending, piutangs, closings, pengajuanIzin, pengajuanLembur, produkBerstok] = await Promise.all([
       // (a) Subscription expiring — hariTersisa <= 7
       Subscription.find({
         owner: owner._id,
@@ -1937,9 +1938,44 @@ exports.getOwnerNotifications = async (req, res) => {
       }).select('tanggal lembur user cabang')
         .populate('user', 'name')
         .lean(),
+
+      // (i) Produk berstok — dicek apakah modalnya di atas harga ecer/grosir
+      Product.find({
+        cabang: { $in: cabangIds },
+        type: 'fisik',
+        isActive: true,
+        stock: { $gt: 0 },
+      }).select('code name type stock purchasePrice sellPrice hargaGrosir stockBatches cabang').lean(),
     ]);
 
     const items = [];
+
+    // (i) Harga rugi — kondisi real-time seperti stok menipis: tetap muncul
+    // sampai harga jual/grosir dinaikkan atau stok mahalnya habis. Ditaruh
+    // sebelum stok menipis supaya tidak tenggelam di 5 teratas lonceng.
+    for (const p of produkBerstok) {
+      const rugi = cekHargaRugi(p);
+      if (!rugi) continue;
+      const bagian = [];
+      if (rugi.rugiEcer)   bagian.push(`harga ecer ${fmtRp(p.sellPrice)} rugi ${fmtRp(rugi.rugiEcer)}/pcs`);
+      if (rugi.rugiGrosir) bagian.push(`harga grosir ${fmtRp(p.hargaGrosir)} rugi ${fmtRp(rugi.rugiGrosir)}/pcs`);
+      const tgl = rugi.tanggal
+        ? ` (stok masuk ${new Date(rugi.tanggal).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })})`
+        : '';
+      items.push({
+        id: `rugi-${p._id}`,
+        type: 'harga_rugi',
+        severity: 'danger',
+        title: `Modal di atas harga jual: ${p.name}`,
+        message: `Modal ${fmtRp(rugi.modal)}${tgl}, ${bagian.join(', ')}. Perlu naikkan harga.`,
+        meta: {
+          cabangId: p.cabang, cabangNama: cabangName(p.cabang),
+          productId: p._id, code: p.code, stock: p.stock,
+          modal: rugi.modal, sellPrice: p.sellPrice, hargaGrosir: p.hargaGrosir,
+        },
+        createdAt: now,
+      });
+    }
 
     // (a) Subscription
     for (const s of subs) {

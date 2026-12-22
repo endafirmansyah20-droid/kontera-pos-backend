@@ -25,6 +25,24 @@ exports.getProducts = async (req, res) => {
   }
 };
 
+// Produk yang modalnya lebih tinggi dari harga ecer / grosir (peringatan untuk admin)
+exports.getHargaRugi = async (req, res) => {
+  try {
+    const { cekHargaRugi } = require('../utils/hargaRugi');
+    const products = await Product.find({
+      ...(req.cabangFilter || {}), type: 'fisik', isActive: true, stock: { $gt: 0 },
+    }).select('code name type stock purchasePrice sellPrice hargaGrosir stockBatches').lean();
+    const data = [];
+    for (const p of products) {
+      const rugi = cekHargaRugi(p);
+      if (rugi) data.push({ _id: p._id, code: p.code, name: p.name, sellPrice: p.sellPrice, hargaGrosir: p.hargaGrosir || 0, ...rugi });
+    }
+    res.json({ success: true, data, count: data.length });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 exports.getProductByCode = async (req, res) => {
   try {
     const cabangQ = req.cabangFilter || {};

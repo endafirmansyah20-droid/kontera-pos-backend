@@ -610,7 +610,9 @@ exports.updateSettings = async (req, res) => {
     if (!s && cabangFilter.cabang) s = await Settings.findOne({ cabang: { $exists: false } });
     if (!s) s = new Settings({ ...cabangFilter });
     if (cabangFilter.cabang && !s.cabang) s.cabang = cabangFilter.cabang;
-    Object.assign(s, req.body);
+    // Target tidak boleh ikut berubah lewat simpan pengaturan — hanya owner via endpoint target.
+    const { targetOmset, targetTransaksi, ...pengaturan } = req.body;
+    Object.assign(s, pengaturan);
     await s.save();
     res.json({ success: true, data: s });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }

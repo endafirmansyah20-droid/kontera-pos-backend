@@ -54,6 +54,15 @@ exports.ownerOnly = (req, res, next) => {
   next();
 };
 
+// Khusus owner toko, TANPA override superadmin. Dipakai untuk mengubah target:
+// target adalah keputusan pemilik usaha, bukan developer aplikasi.
+exports.ownerStrict = (req, res, next) => {
+  if (req.user?.role !== 'owner') {
+    return res.status(403).json({ success: false, message: 'Target hanya bisa diubah oleh Owner' });
+  }
+  next();
+};
+
 // Middleware: otomatis filter query berdasarkan cabang user
 // SuperAdmin: bisa lihat semua atau filter per cabang
 // Admin/Karyawan: STRICT — hanya data cabangnya, data null tidak ikut

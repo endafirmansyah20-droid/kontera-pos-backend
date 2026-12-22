@@ -15,7 +15,7 @@ const {
   ownerListAbsensi, ownerSummaryAbsensi, ownerDetailAbsensi,
   ownerApproveAbsensi, ownerSetCabangLokasi, ownerApproveLembur,
 } = require('../controllers/absensiController');
-const { protect, superAdminOnly } = require('../middleware/auth');
+const { protect, superAdminOnly, ownerStrict } = require('../middleware/auth');
 
 // Guard: hanya owner (bukan admin/karyawan) yang boleh akses endpoint /api/owner/*
 // Note: superadmin juga boleh (untuk debug/support).
@@ -61,7 +61,7 @@ router.patch('/absensi/lembur/:lemburId/approve', protect, ownerOnly, ownerAppro
 router.get('/absensi/:id',                        protect, ownerOnly, ownerDetailAbsensi);
 router.patch('/absensi/:id/approve',              protect, ownerOnly, ownerApproveAbsensi);
 router.patch('/cabang/:id/lokasi',                protect, ownerOnly, ownerSetCabangLokasi);
-router.put  ('/cabang/:id/target',                protect, ownerOnly, setTargetCabang);
+router.put  ('/cabang/:id/target',                protect, ownerStrict, setTargetCabang);
 
 // ── SuperAdmin ──────────────────────────────────────────────────────────────
 router.get('/subscriptions',                      protect, superAdminOnly, getAllSubscriptions);

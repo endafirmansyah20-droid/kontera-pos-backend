@@ -4,6 +4,7 @@ const KasSnapshot = require('../models/KasSnapshot');
 const Transaction = require('../models/Transaction');
 const { Finance, StockLog } = require('../models/index');
 const Saldo = require('../models/Saldo');
+const { ubahSaldo } = require('../utils/saldo');
 const mongoose = require('mongoose');
 const Product = require('../models/Product');
 
@@ -206,53 +207,25 @@ exports.createClosing = async (req, res) => {
 
           // Setor sisa Uang Plus → Kas Tunai
           if (uangPlusSetorAmount > 0 && kasTunai) {
-            const sb = kasTunai.saldo;
-            const newSaldo = sb + uangPlusSetorAmount;
-            await Saldo.updateOne(
-              { _id: kasTunai._id },
-              {
-                $set: { saldo: newSaldo },
-                $push: {
-                  mutasi: {
-                    type: 'masuk',
-                    amount: uangPlusSetorAmount,
-                    keterangan: `Setor Uang Plus dari Closing Cash → Closing Produk`,
-                    saldoBefore: sb,
-                    saldoAfter: newSaldo,
-                    createdBy: req.user._id,
-                    date: new Date()
-                  }
-                }
-              },
-              { session }
-            );
-            kasTunai.saldo = newSaldo; // sinkronkan local copy untuk mutasi berikutnya
+            await ubahSaldo(kasTunai._id, {
+              delta: uangPlusSetorAmount,
+              type: 'masuk',
+              amount: uangPlusSetorAmount,
+              keterangan: `Setor Uang Plus dari Closing Cash → Closing Produk`,
+              createdBy: req.user._id,
+            }, session);
           }
 
           // Setor Cash Plus yang dipakai tutup selisih produk → Kas Tunai
           // (uang riil pendapatan sah — fisik sudah dipisah saat Closing Cash, sekarang masuk balik)
           if (cashPlusUsedAmount > 0 && kasTunai) {
-            const sb = kasTunai.saldo;
-            const newSaldo = sb + cashPlusUsedAmount;
-            await Saldo.updateOne(
-              { _id: kasTunai._id },
-              {
-                $set: { saldo: newSaldo },
-                $push: {
-                  mutasi: {
-                    type: 'masuk',
-                    amount: cashPlusUsedAmount,
-                    keterangan: `Setor Cash Plus (dipakai tutup selisih produk) — Closing Produk`,
-                    saldoBefore: sb,
-                    saldoAfter: newSaldo,
-                    createdBy: req.user._id,
-                    date: new Date()
-                  }
-                }
-              },
-              { session }
-            );
-            kasTunai.saldo = newSaldo;
+            await ubahSaldo(kasTunai._id, {
+              delta: cashPlusUsedAmount,
+              type: 'masuk',
+              amount: cashPlusUsedAmount,
+              keterangan: `Setor Cash Plus (dipakai tutup selisih produk) — Closing Produk`,
+              createdBy: req.user._id,
+            }, session);
           }
 
           // Update pool Cash Plus & Minus (logika tidak diubah)
@@ -325,27 +298,17 @@ exports.createClosing = async (req, res) => {
       ? await Saldo.findOne({ akunId: 'tunai', $or: [{ cabang: cabangObjId }, { cabang: cabangStr }] })
         || await Saldo.findOne({ akunId: `tunai-${(req.user.cabang?.kode||'').toLowerCase()}` })
       : await Saldo.findOne({ akunId: `tunai-${(req.user.cabang?.kode||'').toLowerCase()}` });
+
     const saldoKasSebelum = kasTunai?.saldo || 0;
 
     if (kasTunai && cashMinus > 0) {
-      // FIXED: Pakai updateOne langsung agar tidak trigger validasi mutasi lama
-      await Saldo.updateOne(
-        { _id: kasTunai._id },
-        {
-          $set: { saldo: totalFisik },
-          $push: {
-            mutasi: {
-              type: 'keluar',
-              amount: cashMinus,
-              keterangan: `Closing Cash ${shift} — Kekurangan kas Rp ${cashMinus.toLocaleString('id-ID')}`,
-              saldoBefore: saldoKasSebelum,
-              saldoAfter: totalFisik,
-              createdBy: req.user._id,
-              date: new Date()
-            }
-          }
-        }
-      );
+      await ubahSaldo(kasTunai._id, {
+        atur: totalFisik,
+        type: 'keluar',
+        amount: cashMinus,
+        keterangan: `Closing Cash ${shift} — Kekurangan kas Rp ${cashMinus.toLocaleString('id-ID')}`,
+        createdBy: req.user._id,
+      });
     }
     // Jika lebih → kas sistem tetap, tidak ada update saldo
 

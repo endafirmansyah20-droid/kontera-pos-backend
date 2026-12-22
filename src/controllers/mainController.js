@@ -2,6 +2,7 @@ const mongoose    = require('mongoose');
 const Transaction = require('../models/Transaction');
 const Product     = require('../models/Product');
 const { Customer, Finance, Settings, StockLog } = require('../models/index');
+const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
 
 // GET chart data dengan pilihan range 7 hari atau 30 hari
 exports.getChartData = async (req, res) => {
@@ -229,24 +230,13 @@ exports.createFinance = async (req, res) => {
           : await Saldo.findOne({ akunId: { $regex: '^tunai' }, ...cabangQ }, proj);
 
         if (akun) {
-          const saldoBefore = akun.saldo;
-          const newSaldo = saldoBefore + (isIncome ? amount : -amount);
-          await Saldo.updateOne(
-            { _id: akun._id },
-            {
-              $set: { saldo: newSaldo },
-              $push: {
-                mutasi: {
-                  type: isIncome ? 'masuk' : 'keluar',
-                  amount,
-                  keterangan: `${isIncome ? 'Pemasukan' : 'Pengeluaran'}: ${req.body.description || req.body.category || '-'}`,
-                  saldoBefore,
-                  saldoAfter: newSaldo,
-                  createdBy: req.user._id
-                }
-              }
-            }
-          );
+          await ubahSaldo(akun._id, {
+            delta: isIncome ? amount : -amount,
+            type: isIncome ? 'masuk' : 'keluar',
+            amount,
+            keterangan: `${isIncome ? 'Pemasukan' : 'Pengeluaran'}: ${req.body.description || req.body.category || '-'}`,
+            createdBy: req.user._id,
+          });
         }
       }
     } catch (e) { /* skip jika saldo gagal update */ }
@@ -288,23 +278,13 @@ exports.updateFinance = async (req, res) => {
             ? await Saldo.findOne({ akunId: oldSumber, ...cabangQ }, proj).session(session)
             : await Saldo.findOne({ akunId: { $regex: '^tunai' }, ...cabangQ }, proj).session(session);
           if (akunLama) {
-            const sb = akunLama.saldo;
-            const newSaldo = sb + (oldType === 'pemasukan' ? -oldAmount : oldAmount);
-            await Saldo.updateOne(
-              { _id: akunLama._id },
-              {
-                $set: { saldo: newSaldo },
-                $push: {
-                  mutasi: {
-                    type: oldType === 'pemasukan' ? 'keluar' : 'masuk',
-                    amount: oldAmount,
-                    keterangan: `Edit Keuangan - Koreksi ${oldType} lama: ${oldRecord.description || oldRecord.category || '-'}`,
-                    saldoBefore: sb, saldoAfter: newSaldo, createdBy: req.user?._id
-                  }
-                }
-              },
-              { session }
-            );
+            await ubahSaldo(akunLama._id, {
+              delta: oldType === 'pemasukan' ? -oldAmount : oldAmount,
+              type: oldType === 'pemasukan' ? 'keluar' : 'masuk',
+              amount: oldAmount,
+              keterangan: `Edit Keuangan - Koreksi ${oldType} lama: ${oldRecord.description || oldRecord.category || '-'}`,
+              createdBy: req.user?._id,
+            }, session);
           }
         }
         // Terapkan efek saldo BARU
@@ -313,23 +293,13 @@ exports.updateFinance = async (req, res) => {
             ? await Saldo.findOne({ akunId: newSumber, ...cabangQ }, proj).session(session)
             : await Saldo.findOne({ akunId: { $regex: '^tunai' }, ...cabangQ }, proj).session(session);
           if (akunBaru) {
-            const sb = akunBaru.saldo;
-            const newSaldo = sb + (newType === 'pemasukan' ? newAmount : -newAmount);
-            await Saldo.updateOne(
-              { _id: akunBaru._id },
-              {
-                $set: { saldo: newSaldo },
-                $push: {
-                  mutasi: {
-                    type: newType === 'pemasukan' ? 'masuk' : 'keluar',
-                    amount: newAmount,
-                    keterangan: `Edit Keuangan - ${newType === 'pemasukan' ? 'Pemasukan' : 'Pengeluaran'} baru: ${newData.description || newData.category || '-'}`,
-                    saldoBefore: sb, saldoAfter: newSaldo, createdBy: req.user?._id
-                  }
-                }
-              },
-              { session }
-            );
+            await ubahSaldo(akunBaru._id, {
+              delta: newType === 'pemasukan' ? newAmount : -newAmount,
+              type: newType === 'pemasukan' ? 'masuk' : 'keluar',
+              amount: newAmount,
+              keterangan: `Edit Keuangan - ${newType === 'pemasukan' ? 'Pemasukan' : 'Pengeluaran'} baru: ${newData.description || newData.category || '-'}`,
+              createdBy: req.user?._id,
+            }, session);
           }
         }
       }
@@ -361,23 +331,13 @@ exports.updateFinance = async (req, res) => {
         // hutang lunas  → uang KELUAR dari akun kita
         const isPiutang = oldType === 'piutang';
         const label = metode === 'cash' ? 'Tunai' : metode === 'qris' ? 'QRIS' : 'Transfer';
-        const sb = akun.saldo;
-        const newSaldo = sb + (isPiutang ? newAmount : -newAmount);
-        await Saldo.updateOne(
-          { _id: akun._id },
-          {
-            $set: { saldo: newSaldo },
-            $push: {
-              mutasi: {
-                type: isPiutang ? 'masuk' : 'keluar',
-                amount: newAmount,
-                keterangan: `Lunasi ${oldType} (${label}): ${newData.description || oldRecord.description || oldRecord.category || '-'}`,
-                saldoBefore: sb, saldoAfter: newSaldo, createdBy: req.user?._id
-              }
-            }
-          },
-          { session }
-        );
+        await ubahSaldo(akun._id, {
+          delta: isPiutang ? newAmount : -newAmount,
+          type: isPiutang ? 'masuk' : 'keluar',
+          amount: newAmount,
+          keterangan: `Lunasi ${oldType} (${label}): ${newData.description || oldRecord.description || oldRecord.category || '-'}`,
+          createdBy: req.user?._id,
+        }, session);
 
         // Simpan info akun ke record supaya delete bisa rollback akurat
         newData.sumberDana     = akun.akunId;
@@ -399,23 +359,13 @@ exports.updateFinance = async (req, res) => {
           // hutang:  nominal naik → saldo turun (delta = -diff)
           const isPiutang = oldType === 'piutang';
           const delta = isPiutang ? diff : -diff;
-          const sb = akun.saldo;
-          const newSaldo = sb + delta;
-          await Saldo.updateOne(
-            { _id: akun._id },
-            {
-              $set: { saldo: newSaldo },
-              $push: {
-                mutasi: {
-                  type: delta > 0 ? 'masuk' : 'keluar',
-                  amount: Math.abs(diff),
-                  keterangan: `Koreksi nominal ${oldType} (${oldAmount} → ${newAmount}): ${newData.description || oldRecord.description || oldRecord.category || '-'}`,
-                  saldoBefore: sb, saldoAfter: newSaldo, createdBy: req.user?._id
-                }
-              }
-            },
-            { session }
-          );
+          await ubahSaldo(akun._id, {
+            delta: delta,
+            type: delta > 0 ? 'masuk' : 'keluar',
+            amount: Math.abs(diff),
+            keterangan: `Koreksi nominal ${oldType} (${oldAmount} → ${newAmount}): ${newData.description || oldRecord.description || oldRecord.category || '-'}`,
+            createdBy: req.user?._id,
+          }, session);
         }
       }
 
@@ -458,23 +408,13 @@ exports.deleteFinance = async (req, res) => {
       // (1) Rollback pemasukan/pengeluaran (perilaku existing)
       if ((record.type === 'pemasukan' || record.type === 'pengeluaran') && amount > 0 && akun) {
         const isIncome = record.type === 'pemasukan';
-        const saldoBefore = akun.saldo;
-        const newSaldo = saldoBefore + (isIncome ? -amount : amount);
-        await Saldo.updateOne(
-          { _id: akun._id },
-          {
-            $set: { saldo: newSaldo },
-            $push: {
-              mutasi: {
-                type: isIncome ? 'keluar' : 'masuk',
-                amount,
-                keterangan: `Hapus ${isIncome ? 'Pemasukan' : 'Pengeluaran'}: ${record.description || record.category || '-'}`,
-                saldoBefore, saldoAfter: newSaldo, createdBy: req.user?._id
-              }
-            }
-          },
-          { session }
-        );
+        await ubahSaldo(akun._id, {
+          delta: isIncome ? -amount : amount,
+          type: isIncome ? 'keluar' : 'masuk',
+          amount,
+          keterangan: `Hapus ${isIncome ? 'Pemasukan' : 'Pengeluaran'}: ${record.description || record.category || '-'}`,
+          createdBy: req.user?._id,
+        }, session);
       }
 
       // (2) Rollback hutang/piutang yang sudah lunas
@@ -483,23 +423,13 @@ exports.deleteFinance = async (req, res) => {
       // (blok (1) & (2) mutually exclusive per record.type — snapshot saldo aman)
       if ((record.type === 'hutang' || record.type === 'piutang') && record.isPaid === true && amount > 0 && akun) {
         const isPiutang = record.type === 'piutang';
-        const saldoBefore = akun.saldo;
-        const newSaldo = saldoBefore + (isPiutang ? -amount : amount);
-        await Saldo.updateOne(
-          { _id: akun._id },
-          {
-            $set: { saldo: newSaldo },
-            $push: {
-              mutasi: {
-                type: isPiutang ? 'keluar' : 'masuk',
-                amount,
-                keterangan: `Hapus ${record.type} lunas: ${record.description || record.category || '-'}`,
-                saldoBefore, saldoAfter: newSaldo, createdBy: req.user?._id
-              }
-            }
-          },
-          { session }
-        );
+        await ubahSaldo(akun._id, {
+          delta: isPiutang ? -amount : amount,
+          type: isPiutang ? 'keluar' : 'masuk',
+          amount,
+          keterangan: `Hapus ${record.type} lunas: ${record.description || record.category || '-'}`,
+          createdBy: req.user?._id,
+        }, session);
       }
 
       await Finance.findByIdAndDelete(req.params.id, { session });
@@ -1265,24 +1195,13 @@ exports.updateBrankas = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Nominal tidak valid' });
     const cabangFilter = req.cabangFilter || {};
     const cabangId = req.user.cabang?._id || req.user.cabang || null;
-    const Saldo = require('../models/Saldo');
     const akun = await getBrankasAkun(cabangFilter, cabangId, { _id: 1, saldo: 1 });
     if (!akun) return res.status(404).json({ success: false, message: 'Akun brankas tidak ditemukan' });
-    const saldoBefore = akun.saldo;
-    await Saldo.updateOne(
-      { _id: akun._id },
-      {
-        $set: { saldo: brankasAmount },
-        $push: {
-          mutasi: {
-            type: brankasAmount >= saldoBefore ? 'masuk' : 'keluar',
-            keterangan: 'Update Saldo Brankas Manual',
-            nominal: Math.abs(brankasAmount - saldoBefore),
-            saldoBefore, saldoAfter: brankasAmount, createdAt: new Date()
-          }
-        }
-      }
-    );
+    await ubahSaldo(akun._id, {
+      atur: brankasAmount,
+      keterangan: 'Update Saldo Brankas Manual',
+      createdBy: req.user._id,
+    });
     res.json({ success: true, data: { brankasAmount } });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -1302,41 +1221,38 @@ exports.transferBrankas = async (req, res) => {
     if (!brankas) return res.status(404).json({ success: false, message: 'Akun brankas tidak ditemukan' });
     if (nominal > brankas.saldo) return res.status(400).json({ success: false, message: `Saldo brankas tidak cukup. Saldo: Rp ${brankas.saldo.toLocaleString('id-ID')}` });
 
-    // Kurangi brankas
-    const brankasSebelum = brankas.saldo;
-    const brankasSesudah = brankasSebelum - nominal;
-    await Saldo.updateOne(
-      { _id: brankas._id },
-      {
-        $set: { saldo: brankasSesudah },
-        $push: {
-          mutasi: { type: 'keluar', keterangan: keterangan || 'Transfer ke Kas Tunai', nominal, saldoBefore: brankasSebelum, saldoAfter: brankasSesudah, createdAt: new Date() }
-        }
-      }
-    );
-
-    // Tambah ke kas tunai per cabang
-    const kasTunai = await Saldo.findOne(
-      { akunId: { $regex: '^tunai' }, ...cabangFilter },
-      { _id: 1, saldo: 1 }
-    );
+    // Brankas berkurang dan kas tunai bertambah bersama-sama: berhasil semua atau batal semua
+    let brankasSesudah = null;
     let kasTunaiSesudah = null;
-    if (kasTunai) {
-      const sb = kasTunai.saldo;
-      kasTunaiSesudah = sb + nominal;
-      await Saldo.updateOne(
-        { _id: kasTunai._id },
-        {
-          $set: { saldo: kasTunaiSesudah },
-          $push: {
-            mutasi: { type: 'masuk', keterangan: keterangan || 'Transfer dari Brankas', nominal, saldoBefore: sb, saldoAfter: kasTunaiSesudah, createdAt: new Date() }
-          }
-        }
-      );
-    }
+    await dalamTransaksi(async (session) => {
+      const keluar = await ubahSaldo(brankas._id, {
+        delta: -nominal,
+        type: 'keluar',
+        amount: nominal,
+        keterangan: keterangan || 'Transfer ke Kas Tunai',
+        createdBy: req.user._id,
+      }, session);
+      if (keluar.saldoAfter < 0) throw { status: 400, message: 'Saldo brankas tidak cukup' };
+      brankasSesudah = keluar.saldoAfter;
+
+      const kasTunai = await Saldo.findOne(
+        { akunId: { $regex: '^tunai' }, ...cabangFilter },
+        { _id: 1 }
+      ).session(session);
+      if (kasTunai) {
+        const masuk = await ubahSaldo(kasTunai._id, {
+          delta: nominal,
+          type: 'masuk',
+          amount: nominal,
+          keterangan: keterangan || 'Transfer dari Brankas',
+          createdBy: req.user._id,
+        }, session);
+        kasTunaiSesudah = masuk.saldoAfter;
+      }
+    });
 
     res.json({ success: true, data: { brankasAmount: brankasSesudah, kasTunai: kasTunaiSesudah }, message: `Rp ${nominal.toLocaleString('id-ID')} berhasil dipindahkan ke Kas Tunai` });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 };
 exports.getModalSummary = async (req, res) => {
   try {

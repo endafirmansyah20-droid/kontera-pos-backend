@@ -1,5 +1,10 @@
 const mongoose = require('mongoose');
 const Saldo = require('../models/Saldo');
+const MutasiSaldo = require('../models/MutasiSaldo');
+const { ubahSaldo } = require('../utils/saldo');
+
+// Kolom internal yang tidak perlu dikirim ke aplikasi
+const KOLOM_MUTASI = '-saldo -cabang -urut -invoice -__v';
 
 const DEFAULT_AKUN = [
   { akunId: 'radar_pulsa',     namaAkun: 'Radar Pulsa',     group: 'Server Pulsa', icon: '📡' },
@@ -67,22 +72,15 @@ exports.getMutasi = async (req, res) => {
       const info = await Saldo.findOne({ akunId: req.params.akunId, ...cabangQ }).select('-mutasi');
       if (!info) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan' });
 
-      const [hitung] = await Saldo.aggregate([
-        { $match: { _id: info._id } },
-        { $project: { total: { $size: { $ifNull: ['$mutasi', []] } } } }
-      ]);
-      const total = hitung?.total || 0;
+      const total = info.jumlahMutasi || 0;
 
-      // Mutasi selalu di-$push ke akhir array, jadi halaman 1 = potongan paling belakang.
-      // $slice supaya hanya satu halaman yang diambil, bukan seluruh array.
+      // `urut` berurutan tanpa celah, jadi halaman bisa diambil langsung lewat nomornya.
       const end   = Math.max(0, total - (page - 1) * limit);
       const start = Math.max(0, end - limit);
-      let data = [];
-      if (end > start) {
-        const potongan = await Saldo.findOne({ _id: info._id }, { mutasi: { $slice: [start, end - start] } })
-          .populate('mutasi.createdBy', 'name');
-        data = [...(potongan?.mutasi || [])].reverse();
-      }
+      const data = end > start
+        ? await MutasiSaldo.find({ saldo: info._id, urut: { $gt: start, $lte: end } })
+            .sort('-urut').select(KOLOM_MUTASI).populate('createdBy', 'name')
+        : [];
 
       return res.json({
         success: true, data, total, page, pages: Math.max(1, Math.ceil(total / limit)),
@@ -90,17 +88,14 @@ exports.getMutasi = async (req, res) => {
       });
     }
 
-    const akun = await Saldo.findOne({ akunId: req.params.akunId, ...cabangQ })
-      .populate('mutasi.createdBy', 'name');
+    const akun = await Saldo.findOne({ akunId: req.params.akunId, ...cabangQ }).select('-mutasi');
     if (!akun) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan' });
 
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
 
-    const mutasi = akun.mutasi
-      .filter(m => new Date(m.createdAt) >= monthStart)
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      .slice(0, 100);
+    const mutasi = await MutasiSaldo.find({ saldo: akun._id, createdAt: { $gte: monthStart } })
+      .sort('-urut').limit(100).select(KOLOM_MUTASI).populate('createdBy', 'name');
 
     res.json({ success: true, data: mutasi, akun: { namaAkun: akun.namaAkun, saldo: akun.saldo, icon: akun.icon, iconFile: akun.iconFile } });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -113,30 +108,18 @@ exports.topUpSaldo = async (req, res) => {
     if (!amount || amount === 0) return res.status(400).json({ success: false, message: 'Nominal tidak valid' });
 
     const cabangQ = req.cabangFilter || {};
-    // Hindari load mutasi array besar — response tetap perlu field lain, jadi pakai select('-mutasi').
+    // Response tetap perlu field lain; riwayat lama tidak ikut dimuat.
     const akun = await Saldo.findOne({ akunId, ...cabangQ }).select('-mutasi');
     if (!akun) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan' });
 
     const nominal = Number(amount);
-    const saldoBefore = akun.saldo;
-    const newSaldo = saldoBefore + nominal; // bisa + atau -
-
-    await Saldo.updateOne(
-      { _id: akun._id },
-      {
-        $set: { saldo: newSaldo },
-        $push: {
-          mutasi: {
-            type: nominal >= 0 ? 'masuk' : 'keluar',
-            amount: Math.abs(nominal),
-            keterangan: keterangan || (nominal >= 0 ? 'Top Up Saldo' : 'Pengurangan Saldo'),
-            saldoBefore,
-            saldoAfter: newSaldo,
-            createdBy: req.user?._id
-          }
-        }
-      }
-    );
+    const { saldoAfter: newSaldo } = await ubahSaldo(akun._id, {
+      delta: nominal, // bisa + atau -
+      type: nominal >= 0 ? 'masuk' : 'keluar',
+      amount: Math.abs(nominal),
+      keterangan: keterangan || (nominal >= 0 ? 'Top Up Saldo' : 'Pengurangan Saldo'),
+      createdBy: req.user?._id,
+    });
     akun.saldo = newSaldo; // sinkron ke doc lokal untuk response
 
     const io = req.app.get('io');
@@ -157,7 +140,6 @@ exports.transferSaldo = async (req, res) => {
   let fromNama, toNama;
   try {
     await session.withTransaction(async () => {
-      // Hindari load mutasi array; namaAkun tetap dibutuhkan untuk pesan & response.
       const fromAkun = await Saldo.findOne({ akunId: fromAkunId, ...cabangQ }).select('-mutasi').session(session);
       const toAkun   = await Saldo.findOne({ akunId: toAkunId, ...cabangQ }).select('-mutasi').session(session);
       if (!fromAkun || !toAkun) throw { status: 404, message: 'Akun tidak ditemukan' };
@@ -168,32 +150,22 @@ exports.transferSaldo = async (req, res) => {
       const ket = keterangan || `Transfer ke ${toAkun.namaAkun}`;
 
       // Kurangi saldo asal
-      const fromBefore = fromAkun.saldo;
-      const fromAfter  = fromBefore - totalKeluar;
-      await Saldo.updateOne(
-        { _id: fromAkun._id },
-        {
-          $set: { saldo: fromAfter },
-          $push: {
-            mutasi: { type: 'keluar', amount: totalKeluar, keterangan: ket, saldoBefore: fromBefore, saldoAfter: fromAfter, createdBy: req.user._id }
-          }
-        },
-        { session }
-      );
+      await ubahSaldo(fromAkun._id, {
+        delta: -totalKeluar,
+        type: 'keluar',
+        amount: totalKeluar,
+        keterangan: ket,
+        createdBy: req.user._id,
+      }, session);
 
       // Tambah saldo tujuan
-      const toBefore = toAkun.saldo;
-      const toAfter  = toBefore + Number(amount);
-      await Saldo.updateOne(
-        { _id: toAkun._id },
-        {
-          $set: { saldo: toAfter },
-          $push: {
-            mutasi: { type: 'masuk', amount: Number(amount), keterangan: `Transfer dari ${fromAkun.namaAkun}`, saldoBefore: toBefore, saldoAfter: toAfter, createdBy: req.user._id }
-          }
-        },
-        { session }
-      );
+      await ubahSaldo(toAkun._id, {
+        delta: Number(amount),
+        type: 'masuk',
+        amount: Number(amount),
+        keterangan: `Transfer dari ${fromAkun.namaAkun}`,
+        createdBy: req.user._id,
+      }, session);
 
       fromNama = fromAkun.namaAkun;
       toNama   = toAkun.namaAkun;
@@ -218,24 +190,11 @@ exports.koreksiSaldo = async (req, res) => {
     const cabangQ = req.cabangFilter || {};
     const akun = await Saldo.findOne({ akunId, ...cabangQ }).select('-mutasi');
     if (!akun) return res.status(404).json({ success: false, message: 'Akun tidak ditemukan' });
-    const saldoBefore = akun.saldo;
-    const saldoAfter  = Number(saldoBaru);
-    const selisih = saldoAfter - saldoBefore;
-    await Saldo.updateOne(
-      { _id: akun._id },
-      {
-        $set: { saldo: saldoAfter },
-        $push: {
-          mutasi: {
-            type: selisih >= 0 ? 'masuk' : 'keluar',
-            amount: Math.abs(selisih),
-            keterangan: keterangan || 'Koreksi Saldo Manual',
-            saldoBefore, saldoAfter,
-            createdBy: req.user._id
-          }
-        }
-      }
-    );
+    const { saldoAfter } = await ubahSaldo(akun._id, {
+      atur: Number(saldoBaru),
+      keterangan: keterangan || 'Koreksi Saldo Manual',
+      createdBy: req.user._id,
+    });
     akun.saldo = saldoAfter; // sinkron untuk response
     res.json({ success: true, data: akun, message: 'Saldo berhasil dikoreksi' });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -246,17 +205,14 @@ exports.kurangiSaldo = async (akunId, amount, keterangan, userId, refTransaksi) 
   try {
     const akun = await Saldo.findOne({ akunId }, { _id: 1, saldo: 1 });
     if (!akun) return;
-    const saldoBefore = akun.saldo;
-    const saldoAfter  = saldoBefore - Number(amount);
-    await Saldo.updateOne(
-      { _id: akun._id },
-      {
-        $set: { saldo: saldoAfter },
-        $push: {
-          mutasi: { type: 'keluar', amount: Number(amount), keterangan, refTransaksi, saldoBefore, saldoAfter, createdBy: userId }
-        }
-      }
-    );
+    await ubahSaldo(akun._id, {
+      delta: -Number(amount),
+      type: 'keluar',
+      amount: Number(amount),
+      keterangan,
+      refTransaksi,
+      createdBy: userId,
+    });
   } catch (err) { console.error('Error kurangi saldo:', err.message); }
 };
 

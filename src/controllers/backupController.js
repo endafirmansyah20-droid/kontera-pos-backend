@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 
 const COLLECTIONS = [
-  'transactions', 'products', 'saldos', 'customers', 'finances',
+  'transactions', 'products', 'saldos', 'mutasisaldos', 'customers', 'finances',
   'users', 'cabangs', 'settings', 'closingkas', 'pembelians',
   'servicetransactions', 'servicefinances', 'pointlogs', 'stocklogs'
 ];

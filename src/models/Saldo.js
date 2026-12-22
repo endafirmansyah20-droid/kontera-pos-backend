@@ -1,15 +1,5 @@
 const mongoose = require('mongoose');
 
-const mutasiSchema = new mongoose.Schema({
-  type: { type: String, enum: ['masuk', 'keluar'], required: true },
-  amount: { type: Number, required: true },
-  keterangan: { type: String, required: true },
-  refTransaksi: { type: String }, // invoice number jika dari transaksi
-  saldoBefore: { type: Number },
-  saldoAfter: { type: Number },
-  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
-}, { timestamps: true });
-
 const ALLOWED_MENU_VALUES = [
   'pulsa', 'kuota', 'topup_ewallet', 'topup_game',
   'token_listrik', 'transfer', 'tarik_tunai', 'tagihan'
@@ -28,7 +18,10 @@ const saldoSchema = new mongoose.Schema({
   allowedMenus: { type: [String], enum: ALLOWED_MENU_VALUES, default: [] },
   // Urutan tampil menu transaksi digital. [] = urutan default.
   menuOrder:    { type: [String], enum: ALLOWED_MENU_VALUES, default: [] },
-  mutasi:   [mutasiSchema]
+  // Banyaknya mutasi akun ini di koleksi MutasiSaldo (= nomor urut terakhir).
+  jumlahMutasi: { type: Number },
+  // Riwayat lama sebelum dipindah ke MutasiSaldo. Hanya cadangan: jangan ditulis atau dibaca.
+  mutasi:   { type: Array, select: false, default: undefined },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Saldo', saldoSchema);

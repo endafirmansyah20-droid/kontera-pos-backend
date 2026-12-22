@@ -3,6 +3,8 @@ const Transaction = require('../models/Transaction');
 const { earnPointsAfterTransaction } = require('./pointController');
 const Product = require('../models/Product');
 const Saldo = require('../models/Saldo');
+const MutasiSaldo = require('../models/MutasiSaldo');
+const { ubahSaldo } = require('../utils/saldo');
 const { Customer, Finance, StockLog } = require('../models/index');
 
 // Helper: kurangi stok FIFO
@@ -44,6 +46,14 @@ async function deductStockFIFO(product, qty) {
 
   return { avgCost: totalQty > 0 ? totalCost / totalQty : product.purchasePrice || 0 };
 }
+
+// Dua penjualan di detik yang sama bisa mendapat nomor invoice yang sama. Ditandai
+// sebagai gangguan sementara supaya withTransaction mengulang dari awal dengan nomor
+// berikutnya; percobaan yang bentrok dibatalkan utuh, jadi tidak ada yang dobel.
+const ulangiJikaInvoiceBentrok = (err) => {
+  if (err.code === 11000 && err.keyPattern?.invoiceNumber) err.addErrorLabel('TransientTransactionError');
+  throw err;
+};
 
 exports.createTransaction = async (req, res) => {
   const { items, customerName, customerPhone, customerId, paymentMethod, amountPaid, discount, notes, type, isGrosir } = req.body;
@@ -163,7 +173,7 @@ exports.createTransaction = async (req, res) => {
         cashier: req.user._id,
         cashierName: req.user.name,
         notes
-      }], { session });
+      }], { session }).catch(ulangiJikaInvoiceBentrok);
       transaction = tx;
 
       // Update customer data
@@ -174,39 +184,24 @@ exports.createTransaction = async (req, res) => {
       }
 
       // ── Update Kas Tunai untuk pembayaran cash ────────────────
-      // PERF: hindari load+save full mutasi array (bisa puluhan ribu entry
-      // di cabang lama). Projection ke {_id, saldo} lalu updateOne+$push.
       if (paymentMethod === 'cash') {
         const kasTunai = await Saldo.findOne(
           { akunId: { $regex: '^tunai' }, ...(req.cabangFilter || {}) },
           { _id: 1, saldo: 1 }
         ).session(session);
         if (kasTunai) {
-          const sb = kasTunai.saldo;
-          const newSaldo = sb + total;
-          await Saldo.updateOne(
-            { _id: kasTunai._id },
-            {
-              $set: { saldo: newSaldo },
-              $push: {
-                mutasi: {
-                  type: 'masuk',
-                  amount: total,
-                  keterangan: `Transaksi tunai ${transaction.invoiceNumber}`,
-                  saldoBefore: sb,
-                  saldoAfter: newSaldo,
-                  createdBy: req.user._id
-                }
-              }
-            },
-            { session }
-          );
+          await ubahSaldo(kasTunai._id, {
+            delta: total,
+            type: 'masuk',
+            amount: total,
+            keterangan: `Transaksi tunai ${transaction.invoiceNumber}`,
+            createdBy: req.user._id,
+          }, session);
         }
       }
 
       // ── Kurangi Kas Tunai untuk transaksi Tarik Tunai ─────────
       // Tarik tunai: kasir keluarkan uang tunai ke pelanggan → kas tunai BERKURANG sebesar nominal
-      // PERF: pola sama dengan cash createTransaction — projection minimal + updateOne+$push per entry.
       const tarikItems = transaction.items.filter(i => i.category === 'tarik_tunai');
       if (tarikItems.length > 0) {
         const kasTunai = await Saldo.findOne(
@@ -214,30 +209,16 @@ exports.createTransaction = async (req, res) => {
           { _id: 1, saldo: 1 }
         ).session(session);
         if (kasTunai) {
-          let running = kasTunai.saldo;
           for (const ti of tarikItems) {
             const nominal = ti.modalAmount || 0;
             if (nominal > 0) {
-              const sb = running;
-              const newSaldo = sb - nominal;
-              await Saldo.updateOne(
-                { _id: kasTunai._id },
-                {
-                  $set: { saldo: newSaldo },
-                  $push: {
-                    mutasi: {
-                      type: 'keluar',
-                      amount: nominal,
-                      keterangan: `Tarik Tunai ${transaction.invoiceNumber} — kas keluar ke pelanggan`,
-                      saldoBefore: sb,
-                      saldoAfter: newSaldo,
-                      createdBy: req.user._id
-                    }
-                  }
-                },
-                { session }
-              );
-              running = newSaldo;
+              await ubahSaldo(kasTunai._id, {
+                delta: -nominal,
+                type: 'keluar',
+                amount: nominal,
+                keterangan: `Tarik Tunai ${transaction.invoiceNumber} — kas keluar ke pelanggan`,
+                createdBy: req.user._id,
+              }, session);
             }
           }
         }
@@ -480,25 +461,13 @@ exports.voidTransaction = async (req, res) => {
                 { _id: 1, saldo: 1 }
               ).session(session);
               if (akunSumber) {
-                const sb = akunSumber.saldo;
-                const newSaldo = sb - nominalTarik;
-                await Saldo.updateOne(
-                  { _id: akunSumber._id },
-                  {
-                    $set: { saldo: newSaldo },
-                    $push: {
-                      mutasi: {
-                        type: 'keluar',
-                        amount: nominalTarik,
-                        keterangan: `VOID Tarik Tunai | ${transaction.invoiceNumber}`,
-                        saldoBefore: sb,
-                        saldoAfter: newSaldo,
-                        createdBy: req.user._id
-                      }
-                    }
-                  },
-                  { session }
-                );
+                await ubahSaldo(akunSumber._id, {
+                  delta: -nominalTarik,
+                  type: 'keluar',
+                  amount: nominalTarik,
+                  keterangan: `VOID Tarik Tunai | ${transaction.invoiceNumber}`,
+                  createdBy: req.user._id,
+                }, session);
               }
 
               const kasTunai = await Saldo.findOne(
@@ -506,25 +475,13 @@ exports.voidTransaction = async (req, res) => {
                 { _id: 1, saldo: 1 }
               ).session(session);
               if (kasTunai) {
-                const sb = kasTunai.saldo;
-                const newSaldo = sb + nominalTarik;
-                await Saldo.updateOne(
-                  { _id: kasTunai._id },
-                  {
-                    $set: { saldo: newSaldo },
-                    $push: {
-                      mutasi: {
-                        type: 'masuk',
-                        amount: nominalTarik,
-                        keterangan: `VOID Tarik Tunai kembali | ${transaction.invoiceNumber}`,
-                        saldoBefore: sb,
-                        saldoAfter: newSaldo,
-                        createdBy: req.user._id
-                      }
-                    }
-                  },
-                  { session }
-                );
+                await ubahSaldo(kasTunai._id, {
+                  delta: nominalTarik,
+                  type: 'masuk',
+                  amount: nominalTarik,
+                  keterangan: `VOID Tarik Tunai kembali | ${transaction.invoiceNumber}`,
+                  createdBy: req.user._id,
+                }, session);
               }
             }
 
@@ -540,47 +497,23 @@ exports.voidTransaction = async (req, res) => {
                       || await Saldo.findOne({ akunId: item.sumberDana, ...(req.cabangFilter || {}) }, proj).session(session)
                       || await Saldo.findOne({ akunId: item.sumberDana }, proj).session(session);
               if (akun) {
-                const sb = akun.saldo;
                 // Kembalikan modal
-                const afterModal = sb + modalKembali;
-                await Saldo.updateOne(
-                  { _id: akun._id },
-                  {
-                    $set: { saldo: afterModal },
-                    $push: {
-                      mutasi: {
-                        type: 'masuk',
-                        amount: modalKembali,
-                        keterangan: `VOID ${item.productName}${item.targetNumber ? ' → ' + item.targetNumber : ''} | ${transaction.invoiceNumber}`,
-                        saldoBefore: sb,
-                        saldoAfter: afterModal,
-                        createdBy: req.user._id
-                      }
-                    }
-                  },
-                  { session }
-                );
+                await ubahSaldo(akun._id, {
+                  delta: modalKembali,
+                  type: 'masuk',
+                  amount: modalKembali,
+                  keterangan: `VOID ${item.productName}${item.targetNumber ? ' → ' + item.targetNumber : ''} | ${transaction.invoiceNumber}`,
+                  createdBy: req.user._id,
+                }, session);
                 // Kurangi cashback yang sudah diterima
                 if (cashbackKembali > 0) {
-                  const sb2 = afterModal;
-                  const afterCashback = sb2 - cashbackKembali;
-                  await Saldo.updateOne(
-                    { _id: akun._id },
-                    {
-                      $set: { saldo: afterCashback },
-                      $push: {
-                        mutasi: {
-                          type: 'keluar',
-                          amount: cashbackKembali,
-                          keterangan: `VOID Cashback ${item.productName} | ${transaction.invoiceNumber}`,
-                          saldoBefore: sb2,
-                          saldoAfter: afterCashback,
-                          createdBy: req.user._id
-                        }
-                      }
-                    },
-                    { session }
-                  );
+                  await ubahSaldo(akun._id, {
+                    delta: -cashbackKembali,
+                    type: 'keluar',
+                    amount: cashbackKembali,
+                    keterangan: `VOID Cashback ${item.productName} | ${transaction.invoiceNumber}`,
+                    createdBy: req.user._id,
+                  }, session);
                 }
               }
             }
@@ -595,25 +528,13 @@ exports.voidTransaction = async (req, res) => {
         const akunBank = await Saldo.findOne({ akunId: transaction.transferData.akunId, ...(req.cabangFilter||{}) }, proj).session(session)
                       || await Saldo.findOne({ akunId: transaction.transferData.akunId }, proj).session(session);
         if (akunBank) {
-          const sb = akunBank.saldo;
-          const newSaldo = sb - transaction.total; // kurangi (void = batalkan masuk tadi)
-          await Saldo.updateOne(
-            { _id: akunBank._id },
-            {
-              $set: { saldo: newSaldo },
-              $push: {
-                mutasi: {
-                  type: 'keluar',
-                  amount: transaction.total,
-                  keterangan: `VOID ${labelMetode} | ${transaction.invoiceNumber}`,
-                  saldoBefore: sb,
-                  saldoAfter: newSaldo,
-                  createdBy: req.user._id
-                }
-              }
-            },
-            { session }
-          );
+          await ubahSaldo(akunBank._id, {
+            delta: -transaction.total,
+            type: 'keluar',
+            amount: transaction.total,
+            keterangan: `VOID ${labelMetode} | ${transaction.invoiceNumber}`,
+            createdBy: req.user._id,
+          }, session);
         }
       }
       if (transaction.paymentMethod === 'cash') {
@@ -621,25 +542,13 @@ exports.voidTransaction = async (req, res) => {
         const kasTunai = await Saldo.findOne({ akunId: 'tunai', ...(req.cabangFilter||{}) }, proj).session(session)
                       || await Saldo.findOne({ akunId: 'tunai' }, proj).session(session);
         if (kasTunai) {
-          const sb = kasTunai.saldo;
-          const newSaldo = sb - transaction.total;
-          await Saldo.updateOne(
-            { _id: kasTunai._id },
-            {
-              $set: { saldo: newSaldo },
-              $push: {
-                mutasi: {
-                  type: 'keluar',
-                  amount: transaction.total,
-                  keterangan: `VOID Transaksi ${transaction.invoiceNumber}`,
-                  saldoBefore: sb,
-                  saldoAfter: newSaldo,
-                  createdBy: req.user._id
-                }
-              }
-            },
-            { session }
-          );
+          await ubahSaldo(kasTunai._id, {
+            delta: -transaction.total,
+            type: 'keluar',
+            amount: transaction.total,
+            keterangan: `VOID Transaksi ${transaction.invoiceNumber}`,
+            createdBy: req.user._id,
+          }, session);
         }
       }
 
@@ -808,24 +717,13 @@ exports.editItemTransaksi = async (req, res) => {
         }
 
         if (totalSelisih !== 0) {
-          const sb = akun.saldo;
-          const newSaldo = sb + totalSelisih;
-          await Saldo.updateOne(
-            { _id: akun._id },
-            {
-              $set: { saldo: newSaldo },
-              $push: {
-                mutasi: {
-                  type: totalSelisih >= 0 ? 'masuk' : 'keluar',
-                  amount: Math.abs(totalSelisih),
-                  keterangan: `Edit transaksi ${transaction.invoiceNumber} — penyesuaian modal/cashback`,
-                  saldoBefore: sb,
-                  saldoAfter: newSaldo,
-                  createdBy: req.user._id
-                }
-              }
-            }
-          );
+          await ubahSaldo(akun._id, {
+            delta: totalSelisih,
+            type: totalSelisih >= 0 ? 'masuk' : 'keluar',
+            amount: Math.abs(totalSelisih),
+            keterangan: `Edit transaksi ${transaction.invoiceNumber} — penyesuaian modal/cashback`,
+            createdBy: req.user._id,
+          });
         }
       }
     }
@@ -838,24 +736,13 @@ exports.editItemTransaksi = async (req, res) => {
         { _id: 1, saldo: 1 }
       );
       if (kasTunai) {
-        const sb = kasTunai.saldo;
-        const newSaldo = sb + selisihHargaJual;
-        await Saldo.updateOne(
-          { _id: kasTunai._id },
-          {
-            $set: { saldo: newSaldo },
-            $push: {
-              mutasi: {
-                type: selisihHargaJual >= 0 ? 'masuk' : 'keluar',
-                amount: Math.abs(selisihHargaJual),
-                keterangan: `Edit harga jual ${transaction.invoiceNumber} — penyesuaian kas tunai`,
-                saldoBefore: sb,
-                saldoAfter: newSaldo,
-                createdBy: req.user._id
-              }
-            }
-          }
-        );
+        await ubahSaldo(kasTunai._id, {
+          delta: selisihHargaJual,
+          type: selisihHargaJual >= 0 ? 'masuk' : 'keluar',
+          amount: Math.abs(selisihHargaJual),
+          keterangan: `Edit harga jual ${transaction.invoiceNumber} — penyesuaian kas tunai`,
+          createdBy: req.user._id,
+        });
       }
     }
 
@@ -870,24 +757,14 @@ exports.editItemTransaksi = async (req, res) => {
           { _id: 1, saldo: 1 }
         );
         if (kasTunai) {
-          const sb = kasTunai.saldo;
-          const newSaldo = sb - selisihNominal; // FIXED: kurangi (kas keluar ke pelanggan)
-          await Saldo.updateOne(
-            { _id: kasTunai._id },
-            {
-              $set: { saldo: newSaldo },
-              $push: {
-                mutasi: {
-                  type: selisihNominal >= 0 ? 'keluar' : 'masuk',
-                  amount: Math.abs(selisihNominal),
-                  keterangan: `Edit tarik tunai ${transaction.invoiceNumber} — penyesuaian kas`,
-                  saldoBefore: sb,
-                  saldoAfter: newSaldo,
-                  createdBy: req.user._id
-                }
-              }
-            }
-          );
+          // FIXED: kurangi (kas keluar ke pelanggan)
+          await ubahSaldo(kasTunai._id, {
+            delta: -selisihNominal,
+            type: selisihNominal >= 0 ? 'keluar' : 'masuk',
+            amount: Math.abs(selisihNominal),
+            keterangan: `Edit tarik tunai ${transaction.invoiceNumber} — penyesuaian kas`,
+            createdBy: req.user._id,
+          });
         }
       }
     }
@@ -895,31 +772,17 @@ exports.editItemTransaksi = async (req, res) => {
     // ── Update saldo akun transfer/qris jika bayar transfer/qris ──
     if (selisihHargaJual !== 0 && ['transfer', 'qris'].includes(transaction.paymentMethod)) {
       // Cari akun tujuan dari mutasi saldo yang ada keterangan invoice ini
-      // Projection: butuh akunId untuk filter di loop, tapi tidak butuh mutasi array.
-      const allSaldos = await Saldo.find(
-        { 'mutasi.keterangan': { $regex: transaction.invoiceNumber } },
-        { _id: 1, akunId: 1, saldo: 1 }
-      );
+      const idAkun = await MutasiSaldo.distinct('saldo', { invoice: transaction.invoiceNumber });
+      const allSaldos = await Saldo.find({ _id: { $in: idAkun } }, { _id: 1, akunId: 1 });
       for (const akun of allSaldos) {
         if (akun.akunId === 'tunai' || akun.akunId === item.sumberDana) continue;
-        const sb = akun.saldo;
-        const newSaldo = sb + selisihHargaJual;
-        await Saldo.updateOne(
-          { _id: akun._id },
-          {
-            $set: { saldo: newSaldo },
-            $push: {
-              mutasi: {
-                type: selisihHargaJual >= 0 ? 'masuk' : 'keluar',
-                amount: Math.abs(selisihHargaJual),
-                keterangan: `Edit harga jual ${transaction.invoiceNumber} — penyesuaian saldo`,
-                saldoBefore: sb,
-                saldoAfter: newSaldo,
-                createdBy: req.user._id
-              }
-            }
-          }
-        );
+        await ubahSaldo(akun._id, {
+          delta: selisihHargaJual,
+          type: selisihHargaJual >= 0 ? 'masuk' : 'keluar',
+          amount: Math.abs(selisihHargaJual),
+          keterangan: `Edit harga jual ${transaction.invoiceNumber} — penyesuaian saldo`,
+          createdBy: req.user._id,
+        });
       }
     }
 
@@ -1036,27 +899,15 @@ exports.bayarHutang = async (req, res) => {
       await transaction.save({ validateBeforeSave: false, session });
 
       // Tambah saldo + catat mutasi
-      const sb = akun.saldo;
-      const newSaldo = sb + transaction.total;
       const label = metode === 'cash' ? 'Tunai' : metode === 'qris' ? 'QRIS' : 'Transfer';
-      await Saldo.updateOne(
-        { _id: akun._id },
-        {
-          $set: { saldo: newSaldo },
-          $push: {
-            mutasi: {
-              type: 'masuk',
-              amount: transaction.total,
-              keterangan: `Bayar Hutang (${label}) ${transaction.invoiceNumber} - ${transaction.customerName}`,
-              refTransaksi: transaction.invoiceNumber,
-              saldoBefore: sb,
-              saldoAfter: newSaldo,
-              createdBy: req.user._id
-            }
-          }
-        },
-        { session }
-      );
+      await ubahSaldo(akun._id, {
+        delta: transaction.total,
+        type: 'masuk',
+        amount: transaction.total,
+        keterangan: `Bayar Hutang (${label}) ${transaction.invoiceNumber} - ${transaction.customerName}`,
+        refTransaksi: transaction.invoiceNumber,
+        createdBy: req.user._id,
+      }, session);
 
       // Update record piutang: catat akun tujuan supaya rollback saat delete/edit akurat
       await Finance.findOneAndUpdate(

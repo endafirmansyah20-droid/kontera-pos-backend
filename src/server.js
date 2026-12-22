@@ -92,8 +92,9 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 5000;
 const HOST = process.env.HOST || '0.0.0.0'; // bind ke semua interface supaya bisa diakses dari LAN
 mongoose.connect(process.env.MONGODB_URI)
-  .then(() => {
+  .then(async () => {
     console.log('✅ MongoDB Connected');
+    await require('./utils/saldo').pastikanRiwayatSudahDipindah();
     server.listen(PORT, HOST, () => console.log(`🚀 Server running on ${HOST}:${PORT}`));
   })
-  .catch(err => console.error('MongoDB Error:', err));
+  .catch(err => { console.error('MongoDB Error:', err); if (mongoose.connection.readyState === 1) process.exit(1); });

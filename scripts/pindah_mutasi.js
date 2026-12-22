@@ -18,7 +18,11 @@ const { cariInvoice } = require('../src/utils/saldo');
 
 const COMMIT = process.argv.includes('--commit');
 const BATCH = 1000;
-const keObjectId = (v) => (v && mongoose.isValidObjectId(v) ? new mongoose.Types.ObjectId(String(v)) : undefined);
+// `cabang` di data lama bisa berupa teks atau sisa impor berbentuk { $oid: '...' }
+const keObjectId = (v) => {
+  const id = String(v?.$oid || v || '');
+  return /^[0-9a-f]{24}$/i.test(id) ? new mongoose.Types.ObjectId(id) : undefined;
+};
 
 const keDokumen = (akun, m, i) => {
   const dok = {

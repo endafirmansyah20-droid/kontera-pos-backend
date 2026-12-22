@@ -7,7 +7,8 @@ const stockBatchSchema = new mongoose.Schema({
   purchasePrice: { type: Number, required: true },
   receivedDate:  { type: Date, default: Date.now },
   expiryDate:    { type: Date, default: null },   // opsional — tanggal kadaluwarsa
-  notes:         { type: String }
+  notes:         { type: String },
+  pembelian:     { type: mongoose.Schema.Types.ObjectId, ref: 'Pembelian' } // asal batch, dipakai saat pembelian diedit
 });
 
 const productSchema = new mongoose.Schema({

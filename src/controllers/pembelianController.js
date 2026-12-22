@@ -1,7 +1,9 @@
+const mongoose = require('mongoose');
 const Pembelian = require('../models/Pembelian');
 const Product = require('../models/Product');
 const Saldo = require('../models/Saldo');
 const { StockLog } = require('../models/index');
+const { sesuaikanBatch } = require('../utils/batchPembelian');
 
 // GET semua pembelian
 exports.getAll = async (req, res) => {
@@ -34,6 +36,7 @@ exports.create = async (req, res) => {
     let totalHarga = 0;
     let totalItem = 0;
     const peringatanHarga = [];
+    const pembelianId = new mongoose.Types.ObjectId(); // dicatat di batch stok supaya bisa dikoreksi saat edit
 
     for (const item of items) {
       const product = await Product.findById(item.productId);
@@ -67,6 +70,7 @@ exports.create = async (req, res) => {
           productName: product.name,
           productCode: product.code,
           hargaJualSekarang: product.sellPrice,
+          hargaGrosir: product.hargaGrosir || 0,
           hargaModalLama,
           hargaModalBaru,
           selisihModal,
@@ -82,6 +86,7 @@ exports.create = async (req, res) => {
         remainingQty: item.jumlah,
         purchasePrice: hargaModalBaru,
         receivedDate: tanggal ? new Date(tanggal) : new Date(),
+        pembelian: pembelianId,
       });
       product.markModified('stockBatches');
       await product.save();
@@ -100,6 +105,7 @@ exports.create = async (req, res) => {
 
     const cabangId = req.user.role === 'superadmin' ? null : (req.user.cabang?._id || req.user.cabang || null);
     const pembelian = await Pembelian.create({
+  _id: pembelianId,
   items: processedItems,
   supplier,
   tanggal: tanggal || new Date(),
@@ -204,6 +210,18 @@ exports.edit = async (req, res) => {
     if (!pembelian) return res.status(404).json({ success: false, message: 'Data tidak ditemukan' });
     if (pembelian.isBatal) return res.status(400).json({ success: false, message: 'Pembelian yang dibatalkan tidak bisa diedit' });
 
+    // Cek angka dulu sebelum ada stok yang diubah
+    if (items && Array.isArray(items)) {
+      for (const i of items) {
+        i.jumlah = Number(i.jumlah);
+        i.hargaModalBaru = Number(i.hargaModalBaru);
+        if (!Number.isInteger(i.jumlah) || i.jumlah < 1) return res.status(400).json({ success: false, message: 'Jumlah barang tidak valid' });
+        if (!Number.isFinite(i.hargaModalBaru) || i.hargaModalBaru < 0) return res.status(400).json({ success: false, message: 'Harga modal tidak valid' });
+      }
+    }
+    const tanggalLama = pembelian.tanggal;
+    const modalTidakBerubah = []; // produk yang stok dari pembelian ini sudah habis
+
     // Update field dasar
     if (supplier !== undefined) pembelian.supplier = supplier;
     if (catatan !== undefined) pembelian.catatan = catatan;
@@ -217,7 +235,12 @@ exports.edit = async (req, res) => {
         if (!product) continue;
 
         // Cek apakah item ini masih ada di items baru
-        const newItem = items.find(i => i.product === String(oldItem.product));
+        const newItem = items.find(i => String(i.product) === String(oldItem.product));
+
+        // Samakan batch stok (modal & jumlah) sebelum product.stock diubah
+        const batchAda = sesuaikanBatch(product, {
+          pembelianId: pembelian._id, tanggal: tanggalLama, itemLama: oldItem, itemBaru: newItem || null,
+        });
 
         if (!newItem) {
           // Item dihapus — kurangi stok kembali
@@ -245,7 +268,11 @@ exports.edit = async (req, res) => {
           }
           // Update harga modal produk jika berubah
           if (newItem.hargaModalBaru !== oldItem.hargaModalBaru) {
-            product.purchasePrice = newItem.hargaModalBaru;
+            // Jangan timpa kalau sudah ada pembelian lebih baru dengan modal lain
+            if (!product.purchasePrice || product.purchasePrice === oldItem.hargaModalBaru) {
+              product.purchasePrice = newItem.hargaModalBaru;
+            }
+            if (!batchAda) modalTidakBerubah.push(oldItem.productName);
           }
         }
         await product.save();
@@ -282,6 +309,6 @@ exports.edit = async (req, res) => {
     }
 
     await pembelian.save();
-    res.json({ success: true, data: pembelian, message: `Pembelian ${pembelian.nomorPO} berhasil diupdate` });
+    res.json({ success: true, data: pembelian, modalTidakBerubah, message: `Pembelian ${pembelian.nomorPO} berhasil diupdate` });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };

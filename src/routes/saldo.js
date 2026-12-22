@@ -1,21 +1,21 @@
 const router = require('express').Router();
 const ctrl = require('../controllers/saldoController');
-const { protect, adminOnly, cabangFilterWithOwner } = require('../middleware/auth');
+const { protect, adminAtauOwnerCabang, ownerWajibCabang, cabangFilterWithOwner } = require('../middleware/auth');
 
 router.use(protect);
 router.use(cabangFilterWithOwner);
 
 // Akun management
 router.get('/', ctrl.getAllSaldo);
-router.get('/admin/all', adminOnly, ctrl.getAllAkunAdmin);
-router.post('/akun', adminOnly, ctrl.tambahAkun);
-router.put('/akun/:akunId', adminOnly, ctrl.updateAkun);
-router.delete('/akun/:akunId', adminOnly, ctrl.deleteAkun);
+router.get('/admin/all', adminAtauOwnerCabang, ctrl.getAllAkunAdmin);
+router.post('/akun', adminAtauOwnerCabang, ctrl.tambahAkun);
+router.put('/akun/:akunId', adminAtauOwnerCabang, ctrl.updateAkun);
+router.delete('/akun/:akunId', adminAtauOwnerCabang, ctrl.deleteAkun);
 
 // Mutasi
 router.get('/:akunId/mutasi', ctrl.getMutasi);
-router.post('/topup', ctrl.topUpSaldo);
-router.post('/transfer', ctrl.transferSaldo);
-router.post('/koreksi', adminOnly, ctrl.koreksiSaldo);
+router.post('/topup', ownerWajibCabang, ctrl.topUpSaldo);
+router.post('/transfer', ownerWajibCabang, ctrl.transferSaldo);
+router.post('/koreksi', adminAtauOwnerCabang, ctrl.koreksiSaldo);
 
 module.exports = router;

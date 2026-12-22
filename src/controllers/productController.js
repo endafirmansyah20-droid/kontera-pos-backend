@@ -96,7 +96,7 @@ exports.createProduct = async (req, res) => {
 
 exports.updateProduct = async (req, res) => {
   try {
-    const product = await Product.findById(req.params.id);
+    const product = await Product.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!product) return res.status(404).json({ success: false, message: 'Produk tidak ditemukan' });
 
     const fields = ['name', 'code', 'type', 'category', 'sellPrice', 'minStock', 'provider',
@@ -131,7 +131,8 @@ exports.updateProduct = async (req, res) => {
 
 exports.deleteProduct = async (req, res) => {
   try {
-    await Product.findByIdAndDelete(req.params.id);
+    const product = await Product.findOneAndDelete({ _id: req.params.id, ...(req.cabangFilter || {}) });
+    if (!product) return res.status(404).json({ success: false, message: 'Produk tidak ditemukan' });
     res.json({ success: true, message: 'Produk dihapus' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -141,7 +142,7 @@ exports.deleteProduct = async (req, res) => {
 // Tambah stok masuk (FIFO: buat batch baru)
 exports.toggleEarnPoints = async (req, res) => {
   try {
-    const product = await Product.findById(req.params.id);
+    const product = await Product.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!product) return res.status(404).json({ success: false, message: 'Produk tidak ditemukan' });
     product.earnPoints = !product.earnPoints;
     await product.save();
@@ -158,7 +159,7 @@ exports.addStock = async (req, res) => {
     if (!qty || qty <= 0)   return res.status(400).json({ success: false, message: 'Jumlah stok harus lebih dari 0' });
     if (!price || price < 0) return res.status(400).json({ success: false, message: 'Harga modal tidak valid' });
 
-    const product = await Product.findById(req.params.id);
+    const product = await Product.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!product) return res.status(404).json({ success: false, message: 'Produk tidak ditemukan' });
     if (product.type !== 'fisik') return res.status(400).json({ success: false, message: 'Hanya produk fisik yang memiliki stok' });
 
@@ -185,6 +186,8 @@ exports.addStock = async (req, res) => {
 
 exports.getStockLogs = async (req, res) => {
   try {
+    const milikCabang = await Product.exists({ _id: req.params.id, ...(req.cabangFilter || {}) });
+    if (!milikCabang) return res.status(404).json({ success: false, message: 'Produk tidak ditemukan' });
     const logs = await StockLog.find({ product: req.params.id }).sort('-createdAt').limit(50);
     res.json({ success: true, data: logs });
   } catch (err) {

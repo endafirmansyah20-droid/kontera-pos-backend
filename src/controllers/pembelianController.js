@@ -39,7 +39,7 @@ exports.create = async (req, res) => {
     const pembelianId = new mongoose.Types.ObjectId(); // dicatat di batch stok supaya bisa dikoreksi saat edit
 
     for (const item of items) {
-      const product = await Product.findById(item.productId);
+      const product = await Product.findOne({ _id: item.productId, ...(req.cabangFilter || {}) });
       if (!product) continue;
 
       const hargaModalLama = product.currentPurchasePrice || product.purchasePrice || 0;
@@ -103,6 +103,8 @@ exports.create = async (req, res) => {
       });
     }
 
+    if (processedItems.length === 0) return res.status(404).json({ success: false, message: 'Produk tidak ditemukan di cabang ini' });
+
     const cabangId = req.user.role === 'superadmin' ? null : (req.user.cabang?._id || req.user.cabang || null);
     const pembelian = await Pembelian.create({
   _id: pembelianId,
@@ -147,7 +149,7 @@ exports.updateHargaJual = async (req, res) => {
   try {
     const { updates } = req.body; // [{ productId, hargaJualBaru }]
     for (const u of updates) {
-      await Product.findByIdAndUpdate(u.productId, { sellPrice: u.hargaJualBaru });
+      await Product.findOneAndUpdate({ _id: u.productId, ...(req.cabangFilter || {}) }, { sellPrice: u.hargaJualBaru });
     }
     res.json({ success: true, message: 'Harga jual berhasil diupdate' });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -157,7 +159,7 @@ exports.updateHargaJual = async (req, res) => {
 exports.batalkan = async (req, res) => {
   try {
     const { alasan } = req.body;
-    const pembelian = await Pembelian.findById(req.params.id);
+    const pembelian = await Pembelian.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!pembelian) return res.status(404).json({ success: false, message: 'Data tidak ditemukan' });
     if (pembelian.isBatal) return res.status(400).json({ success: false, message: 'Pembelian sudah dibatalkan' });
 
@@ -206,7 +208,7 @@ exports.batalkan = async (req, res) => {
 exports.edit = async (req, res) => {
   try {
     const { supplier, catatan, tanggal, items } = req.body;
-    const pembelian = await Pembelian.findById(req.params.id);
+    const pembelian = await Pembelian.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!pembelian) return res.status(404).json({ success: false, message: 'Data tidak ditemukan' });
     if (pembelian.isBatal) return res.status(400).json({ success: false, message: 'Pembelian yang dibatalkan tidak bisa diedit' });
 
@@ -284,7 +286,9 @@ exports.edit = async (req, res) => {
       let totalItem = 0;
 
       for (const ni of items) {
-        const product = await Product.findById(ni.product);
+        // Barang lama di pembelian ini selalu dipertahankan; barang lain harus milik cabang ini
+        const barangLama = pembelian.items.some(i => String(i.product) === String(ni.product));
+        const product = await Product.findOne({ _id: ni.product, ...(barangLama ? {} : (req.cabangFilter || {})) });
         if (!product) continue;
         const subtotal = ni.hargaModalBaru * ni.jumlah;
         updatedItems.push({

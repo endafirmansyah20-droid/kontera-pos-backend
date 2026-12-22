@@ -27,6 +27,23 @@ exports.adminOnly = (req, res, next) => {
   next();
 };
 
+// Admin, atau owner yang sudah memilih salah satu cabang miliknya (?cabang=<id>).
+// Pasang SETELAH cabangFilterWithOwner: di sana cabang dicek milik owner itu dan
+// req.user.cabang diisi. Tanpa pilihan cabang, owner tidak boleh menulis data.
+exports.adminAtauOwnerCabang = (req, res, next) => {
+  if (req.user?.role !== 'owner') return exports.adminOnly(req, res, next);
+  if (!req.query.cabang || !req.user.cabang) {
+    return res.status(400).json({ success: false, message: 'Pilih cabang terlebih dahulu' });
+  }
+  next();
+};
+
+// Untuk aksi yang juga boleh dilakukan karyawan: hanya memastikan owner sudah memilih cabang.
+exports.ownerWajibCabang = (req, res, next) => {
+  if (req.user?.role === 'owner') return exports.adminAtauOwnerCabang(req, res, next);
+  next();
+};
+
 // Hanya untuk staff aktif di cabang (admin/karyawan). Dipakai fitur absensi:
 // owner/superadmin tidak ikut absen.
 exports.staffOnly = (req, res, next) => {

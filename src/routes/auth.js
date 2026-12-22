@@ -1,11 +1,11 @@
 // routes/auth.js
 const router = require('express').Router();
 const ctrl = require('../controllers/authController');
-const { protect, adminOnly } = require('../middleware/auth');
+const { protect, adminOnly, ownerOnly } = require('../middleware/auth');
 
 router.post('/login', ctrl.login);
 router.post('/google', ctrl.googleLogin);
-router.post('/register', ctrl.register);
+router.post('/register', protect, ownerOnly, ctrl.register); // owner/superadmin
 router.get('/me', protect, ctrl.getMe);
 router.get('/users', protect, adminOnly, ctrl.getUsers);
 router.put('/users/:id', protect, adminOnly, ctrl.updateUser);

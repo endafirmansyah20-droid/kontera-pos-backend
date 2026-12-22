@@ -302,6 +302,8 @@ exports.tambahUser = async (req, res) => {
     const { name, username, password, role, cabangId } = req.body;
     if (!name || !username || !password || !cabangId)
       return res.status(400).json({ success: false, message: 'Semua field wajib diisi' });
+    if (role && !['admin', 'karyawan'].includes(role))
+      return res.status(403).json({ success: false, message: 'Role hanya boleh admin atau karyawan' });
     const cabang = await Cabang.findOne({ _id: cabangId, owner: owner._id });
     if (!cabang) return res.status(403).json({ success: false, message: 'Cabang bukan milik kamu' });
     const sub = await Subscription.findOne({ cabang: cabangId, status: { $in: ['aktif','gratis'] } });

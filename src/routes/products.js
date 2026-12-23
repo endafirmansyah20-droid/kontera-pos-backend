@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const ctrl = require('../controllers/productController');
-const { protect, adminOnly, adminAtauOwnerCabang, cabangFilterWithOwner } = require('../middleware/auth');
+const { protect, adminOnly, adminAtauOwnerCabang, ownerStrict, cabangFilterWithOwner } = require('../middleware/auth');
 
 router.use(protect);
 router.use(cabangFilterWithOwner);
@@ -9,6 +9,7 @@ router.get('/low-stock', ctrl.getLowStock);
 router.get('/harga-rugi', adminOnly, ctrl.getHargaRugi);
 router.get('/by-code/:code', ctrl.getProductByCode);
 router.post('/', adminAtauOwnerCabang, ctrl.createProduct);
+router.post('/import', ownerStrict, adminAtauOwnerCabang, ctrl.importProducts);
 router.put('/:id', adminAtauOwnerCabang, ctrl.updateProduct);
 router.delete('/:id', adminAtauOwnerCabang, ctrl.deleteProduct);
 router.post('/:id/add-stock', adminAtauOwnerCabang, ctrl.addStock);

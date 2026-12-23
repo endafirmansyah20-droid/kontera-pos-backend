@@ -71,11 +71,11 @@ exports.ownerOnly = (req, res, next) => {
   next();
 };
 
-// Khusus owner toko, TANPA override superadmin. Dipakai untuk mengubah target:
-// target adalah keputusan pemilik usaha, bukan developer aplikasi.
+// Khusus owner toko, TANPA override superadmin. Dipakai untuk mengubah target dan
+// menyalin produk antar cabang: keputusan pemilik usaha, bukan developer aplikasi.
 exports.ownerStrict = (req, res, next) => {
   if (req.user?.role !== 'owner') {
-    return res.status(403).json({ success: false, message: 'Target hanya bisa diubah oleh Owner' });
+    return res.status(403).json({ success: false, message: 'Hanya Owner yang bisa melakukan ini' });
   }
   next();
 };

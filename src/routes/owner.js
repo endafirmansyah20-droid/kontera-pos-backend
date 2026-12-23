@@ -9,7 +9,7 @@ const {
   getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics,
   getClosingRiwayat, getClosingDetail,
   getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly,
-  getOwnerNotifications, setTargetCabang
+  getOwnerNotifications, setTargetCabang, getModalHarian
 } = require('../controllers/ownerController');
 const {
   ownerListAbsensi, ownerSummaryAbsensi, ownerDetailAbsensi,
@@ -39,6 +39,7 @@ router.put('/users/:userId/reset-password',       protect,         resetUserPass
 router.get('/employee-stats',                     protect,         getEmployeeStats);
 router.get('/employee-transactions',              protect,         getEmployeeTransactions);
 router.get('/cabang-summary',                     protect,         getCabangSummary);
+router.get('/modal-harian',                       protect, ownerOnly, getModalHarian);
 router.get('/recent-activity',                    protect,         getRecentActivity);
 router.get('/hourly-chart',                       protect,         getHourlyChart);
 router.get('/dashboard-widgets',                  protect,         getDashboardWidgets);

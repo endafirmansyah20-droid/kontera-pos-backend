@@ -6,7 +6,7 @@ const {
   getUsers, getUserDetail, tambahUser, toggleUser, editUser, resetUserPassword,
   getEmployeeStats, getEmployeeTransactions, getCabangSummary, getRecentActivity,
   getHourlyChart, getDashboardWidgets, getPenjualanAnalytics, toggleCabang,
-  getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics,
+  getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics, getServiceFinance,
   getClosingRiwayat, getClosingDetail,
   getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly,
   getOwnerNotifications, setTargetCabang, getModalHarian
@@ -47,6 +47,7 @@ router.get('/penjualan-analytics',                protect,         getPenjualanA
 router.get('/service-summary',                    protect,         getServiceSummary);
 router.get('/service-list',                       protect,         getServiceList);
 router.get('/service-analytics',                  protect,         getServiceAnalytics);
+router.get('/service-finance',                    protect,         getServiceFinance);
 router.get('/service/:id',                        protect,         getServiceDetail);
 router.get('/closing-riwayat',                    protect,         getClosingRiwayat);
 router.get('/closing/:id',                        protect,         getClosingDetail);

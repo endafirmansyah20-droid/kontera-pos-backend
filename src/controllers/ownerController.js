@@ -1451,6 +1451,13 @@ exports.getServiceList = async (req, res) => {
       cabang: { $in: scope.scopedCabangIds },
       isVoid: { $ne: true },
     };
+    // Hanya bila diminta (ikutPeriode=1): APK lama mengirim range tapi mengandalkan
+    // daftar servis terbaru dari semua tanggal.
+    if (req.query.ikutPeriode === '1') {
+      const range = parseServiceRange(req.query.range);
+      if (range.error) return res.status(400).json({ success: false, message: range.error });
+      query.receivedAt = { $gte: range.start, $lte: range.end };
+    }
     if (status) query.status = status;
     if (search) {
       const re = new RegExp(search, 'i');
@@ -1474,6 +1481,70 @@ exports.getServiceList = async (req, res) => {
     ]);
 
     res.json({ success: true, data, total, page, limit });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+
+// ── GET /api/owner/service-finance ────────────────────────────────
+// Keuangan servis lintas cabang milik owner (hanya melihat). Rumus sama dengan
+// getSummary di serviceController (tab Keuangan Servis admin).
+exports.getServiceFinance = async (req, res) => {
+  try {
+    const ServiceTransaction = require('../models/ServiceTransaction');
+    const ServiceFinance     = require('../models/ServiceFinance');
+
+    const scope = await scopeOwnerCabangs(req);
+    if (scope.error) return res.status(scope.error.status).json({ success: false, message: scope.error.message });
+    const range = parseServiceRange(req.query.range);
+    if (range.error) return res.status(400).json({ success: false, message: range.error });
+
+    const { type } = req.query;
+    if (type && !['pemasukan', 'pengeluaran'].includes(type)) {
+      return res.status(400).json({ success: false, message: 'Tipe tidak valid' });
+    }
+    const page  = Math.max(parseInt(req.query.page)  || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
+
+    const cabang  = { $in: scope.scopedCabangIds };
+    const tanggal = { $gte: range.start, $lte: range.end };
+    const finQ    = { cabang, date: tanggal };
+    const listQ   = type ? { ...finQ, type } : finQ;
+
+    const [omsetAgg, finAgg, total, catatan] = await Promise.all([
+      ServiceTransaction.aggregate([
+        { $match: { cabang, isVoid: { $ne: true }, isPaid: true, paidAt: tanggal } },
+        { $group: { _id: null, total: { $sum: '$totalCost' } } },
+      ]),
+      ServiceFinance.aggregate([
+        { $match: finQ },
+        { $group: { _id: '$type', total: { $sum: '$amount' } } },
+      ]),
+      ServiceFinance.countDocuments(listQ),
+      ServiceFinance.find(listQ)
+        .sort({ date: -1, createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select('type amount description category date isAuto cabang')
+        .populate('cabang', 'nama')
+        .lean(),
+    ]);
+
+    const jumlah = t => finAgg.find(f => f._id === t)?.total || 0;
+    const omset            = omsetAgg[0]?.total || 0;
+    const totalPemasukan   = jumlah('pemasukan');
+    const totalPengeluaran = jumlah('pengeluaran');
+
+    res.json({
+      success: true,
+      data: {
+        omset, totalPemasukan, totalPengeluaran,
+        kasTunai:   totalPemasukan - totalPengeluaran,
+        labaBersih: omset - totalPengeluaran,
+        catatan, total, page, limit,
+      }
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -1532,9 +1603,10 @@ exports.getServiceAnalytics = async (req, res) => {
     const scope = await scopeOwnerCabangs(req);
     if (scope.error) return res.status(scope.error.status).json({ success: false, message: scope.error.message });
 
-    const now   = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-    const end   = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    // Tanpa ikutPeriode=1 (APK lama) tetap bulan berjalan
+    const range = parseServiceRange(req.query.ikutPeriode === '1' ? req.query.range : 'month');
+    if (range.error) return res.status(400).json({ success: false, message: range.error });
+    const { start, end } = range;
 
     const cabangMatch = { cabang: { $in: scope.scopedCabangIds }, isVoid: { $ne: true } };
 

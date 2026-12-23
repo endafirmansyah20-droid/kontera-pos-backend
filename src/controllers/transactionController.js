@@ -52,6 +52,9 @@ async function deductStockFIFO(product, qty) {
 
 exports.createTransaction = async (req, res) => {
   const { items, customerName, customerPhone, customerId, paymentMethod, amountPaid, discount, notes, type, isGrosir } = req.body;
+  if (req.user.role === 'owner' && req.user.cabang?.isActive === false) {
+    return res.status(400).json({ success: false, message: 'Cabang ini nonaktif, tidak bisa dipakai transaksi' });
+  }
   const session = await mongoose.startSession();
   let transaction;
   let earnedPoints = 0;

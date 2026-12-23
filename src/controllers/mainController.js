@@ -268,7 +268,7 @@ exports.updateFinance = async (req, res) => {
   let responseRecord;
   try {
     await session.withTransaction(async () => {
-      const oldRecord = await Finance.findById(req.params.id).session(session);
+      const oldRecord = await Finance.findOne({ _id: req.params.id, ...cabangQ }).session(session);
       if (!oldRecord) throw { status: 404, message: 'Data tidak ditemukan' };
 
       const oldType    = oldRecord.type;
@@ -421,7 +421,7 @@ exports.updateFinance = async (req, res) => {
       }
 
       // Update record finance (buang field non-schema supaya tidak diserialisasi masuk)
-      const { metode: _m, akunId: _a, ...persistData } = newData;
+      const { metode: _m, akunId: _a, cabang: _c, ...persistData } = newData; // cabang catatan tidak boleh dipindah
       responseRecord = await Finance.findByIdAndUpdate(req.params.id, persistData, { new: true, session });
     });
 
@@ -443,7 +443,7 @@ exports.deleteFinance = async (req, res) => {
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
-      const record = await Finance.findById(req.params.id).session(session);
+      const record = await Finance.findOne({ _id: req.params.id, ...cabangQ }).session(session);
       if (!record) throw { status: 404, message: 'Data tidak ditemukan' };
 
       const amount = parseFloat(record.amount) || 0;
@@ -579,18 +579,24 @@ exports.createCustomer = async (req, res) => {
 
 exports.updateCustomer = async (req, res) => {
   try {
-    const customer = await Customer.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const { cabang, ...isi } = req.body; // pelanggan tidak boleh dipindah ke cabang lain
+    const customer = await Customer.findOneAndUpdate({ _id: req.params.id, ...(req.cabangFilter || {}) }, isi, { new: true });
+    if (!customer) return res.status(404).json({ success: false, message: 'Pelanggan tidak ditemukan' });
     res.json({ success: true, data: customer });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
 exports.deleteCustomer = async (req, res) => {
-  try { await Customer.findByIdAndDelete(req.params.id); res.json({ success: true, message: 'Dihapus' }); }
+  try {
+    const customer = await Customer.findOneAndDelete({ _id: req.params.id, ...(req.cabangFilter || {}) });
+    if (!customer) return res.status(404).json({ success: false, message: 'Pelanggan tidak ditemukan' });
+    res.json({ success: true, message: 'Dihapus' });
+  }
   catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
 exports.getCustomerTransactions = async (req, res) => {
-  try { const transactions = await Transaction.find({ customer: req.params.id }).sort('-transactionDate'); res.json({ success: true, data: transactions }); }
+  try { const transactions = await Transaction.find({ customer: req.params.id, ...(req.cabangFilter || {}) }).sort('-transactionDate'); res.json({ success: true, data: transactions }); }
   catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
@@ -1417,7 +1423,8 @@ exports.exportModalExcel = async (req, res) => {
     }).sort((a, b) => b.totalModal - a.totalModal);
 
     const saldoGroups = {};
-    saldos.filter(s => s.akunId !== 'tunai').forEach(s => {
+    // Brankas & kas tunai sudah punya baris sendiri; sama dengan getModalSummary
+    saldos.filter(s => !s.akunId.startsWith('tunai') && s.akunId !== 'brankas').forEach(s => {
       if (!saldoGroups[s.group]) saldoGroups[s.group] = 0;
       saldoGroups[s.group] += s.saldo;
     });
@@ -1500,7 +1507,7 @@ exports.exportModalPDF = async (req, res) => {
       Product.find({ type: 'fisik', isActive: true, ...cabangQ }),
     ]);
 
-    const kasTunai  = saldos.find(s => s.akunId === 'tunai')?.saldo || 0;
+    const kasTunai  = saldos.find(s => s.akunId.startsWith('tunai'))?.saldo || 0;
     const brankas   = saldos.find(s => s.akunId === 'brankas')?.saldo || 0;
     const storeName = settings?.storeName || 'Konter Pulsa';
 
@@ -1513,7 +1520,8 @@ exports.exportModalPDF = async (req, res) => {
     }).sort((a, b) => b.totalModal - a.totalModal);
 
     const saldoGroups = {};
-    saldos.filter(s => s.akunId !== 'tunai').forEach(s => {
+    // Brankas & kas tunai sudah punya baris sendiri; sama dengan getModalSummary
+    saldos.filter(s => !s.akunId.startsWith('tunai') && s.akunId !== 'brankas').forEach(s => {
       if (!saldoGroups[s.group]) saldoGroups[s.group] = 0;
       saldoGroups[s.group] += s.saldo;
     });
@@ -1871,7 +1879,8 @@ exports.getKategoriStats = async (req, res) => {
 // POST /api/investor/login
 exports.investorLogin = (req, res) => {
   const { password } = req.body;
-  if (password !== process.env.INVESTOR_PASSWORD) {
+  // Kalau INVESTOR_PASSWORD belum diatur, tolak semua; jangan terbuka tanpa password
+  if (!process.env.INVESTOR_PASSWORD || password !== process.env.INVESTOR_PASSWORD) {
     return res.status(401).json({ success: false, message: 'Password salah' });
   }
   const jwt = require('jsonwebtoken');

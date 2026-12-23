@@ -5,6 +5,11 @@ const Product = require('../models/Product');
 const Saldo = require('../models/Saldo');
 const { Customer, Finance, StockLog } = require('../models/index');
 
+// Saldo yang dikoreksi saat batal/edit harus milik cabang transaksi itu. Kalau akunnya
+// tidak ada di cabang tersebut, jangan mengambil akun bernama sama milik toko lain.
+const cabangTransaksi = (transaction, req) =>
+  transaction.cabang ? { cabang: transaction.cabang } : (req.cabangFilter || {});
+
 // Helper: kurangi stok FIFO
 // FIXED: fungsi sebelumnya nested (fungsi di dalam fungsi) dan tidak punya fallback
 // jika stockBatches kosong padahal stock > 0 → error "tidak mencukupi" palsu
@@ -70,7 +75,7 @@ exports.createTransaction = async (req, res) => {
           !item.productId.toString().startsWith('jasa-');
 
         if (isRealProduct) {
-          const product = await Product.findById(item.productId).session(session);
+          const product = await Product.findOne({ _id: item.productId, ...(req.cabangFilter || {}) }).session(session);
           if (!product) throw new Error(`Produk ${item.productName} tidak ditemukan`);
 
           if (product.type === 'fisik') {
@@ -168,7 +173,7 @@ exports.createTransaction = async (req, res) => {
 
       // Update customer data
       if (customerId) {
-        await Customer.findByIdAndUpdate(customerId, {
+        await Customer.findOneAndUpdate({ _id: customerId, ...(req.cabangFilter || {}) }, {
           $inc: { totalTransactions: 1, totalSpent: total }
         }, { session });
       }
@@ -385,7 +390,7 @@ exports.getAnomalyCount = async (req, res) => {
 
 exports.getTransaction = async (req, res) => {
   try {
-    const transaction = await Transaction.findById(req.params.id).populate('customer cashier', 'name phone');
+    const transaction = await Transaction.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).populate('customer cashier', 'name phone');
     if (!transaction) return res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan' });
     res.json({ success: true, data: transaction });
   } catch (err) {
@@ -400,7 +405,7 @@ exports.voidTransaction = async (req, res) => {
   const isPrivileged = ['superadmin', 'owner', 'admin'].includes(req.user.role);
   if (!isPrivileged) {
     try {
-      const txCheck = await Transaction.findOne({ _id: req.params.id, isVoid: false });
+      const txCheck = await Transaction.findOne({ _id: req.params.id, isVoid: false, ...(req.cabangFilter || {}) });
       if (!txCheck) return res.status(400).json({ success: false, message: 'Transaksi tidak ditemukan atau sudah dibatalkan' });
 
       const today = new Date();
@@ -424,7 +429,7 @@ exports.voidTransaction = async (req, res) => {
     await session.withTransaction(async () => {
       // Atomic check & lock — cegah double void race condition
       transaction = await Transaction.findOneAndUpdate(
-        { _id: req.params.id, isVoid: false },
+        { _id: req.params.id, isVoid: false, ...(req.cabangFilter || {}) },
         { $set: { isVoid: true, voidReason, voidAt: new Date(), voidBy: req.user._id, voidByName: req.user.name } },
         { new: true, session }
       );
@@ -536,9 +541,7 @@ exports.voidTransaction = async (req, res) => {
 
             if (modalKembali > 0) {
               const proj = { _id: 1, saldo: 1 };
-              const akun = await Saldo.findOne({ akunId: item.sumberDana, cabang: req.user.cabang?._id || req.user.cabang }, proj).session(session)
-                      || await Saldo.findOne({ akunId: item.sumberDana, ...(req.cabangFilter || {}) }, proj).session(session)
-                      || await Saldo.findOne({ akunId: item.sumberDana }, proj).session(session);
+              const akun = await Saldo.findOne({ akunId: item.sumberDana, ...cabangTransaksi(transaction, req) }, proj).session(session);
               if (akun) {
                 const sb = akun.saldo;
                 // Kembalikan modal
@@ -592,8 +595,7 @@ exports.voidTransaction = async (req, res) => {
       if (['transfer', 'qris'].includes(transaction.paymentMethod) && transaction.transferData?.akunId) {
         const labelMetode = transaction.paymentMethod === 'qris' ? 'QRIS' : 'Transfer';
         const proj = { _id: 1, saldo: 1 };
-        const akunBank = await Saldo.findOne({ akunId: transaction.transferData.akunId, ...(req.cabangFilter||{}) }, proj).session(session)
-                      || await Saldo.findOne({ akunId: transaction.transferData.akunId }, proj).session(session);
+        const akunBank = await Saldo.findOne({ akunId: transaction.transferData.akunId, ...cabangTransaksi(transaction, req) }, proj).session(session);
         if (akunBank) {
           const sb = akunBank.saldo;
           const newSaldo = sb - transaction.total; // kurangi (void = batalkan masuk tadi)
@@ -618,8 +620,7 @@ exports.voidTransaction = async (req, res) => {
       }
       if (transaction.paymentMethod === 'cash') {
         const proj = { _id: 1, saldo: 1 };
-        const kasTunai = await Saldo.findOne({ akunId: 'tunai', ...(req.cabangFilter||{}) }, proj).session(session)
-                      || await Saldo.findOne({ akunId: 'tunai' }, proj).session(session);
+        const kasTunai = await Saldo.findOne({ akunId: { $regex: '^tunai' }, ...cabangTransaksi(transaction, req) }, proj).session(session);
         if (kasTunai) {
           const sb = kasTunai.saldo;
           const newSaldo = sb - transaction.total;
@@ -769,7 +770,7 @@ exports.editItemTransaksi = async (req, res) => {
     const { transactionId, itemId } = req.params;
     const { sellPrice, purchasePrice, cashback } = req.body;
 
-    const transaction = await Transaction.findById(transactionId);
+    const transaction = await Transaction.findOne({ _id: transactionId, ...(req.cabangFilter || {}) });
     if (!transaction) return res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan' });
 
     const itemIndex = transaction.items.findIndex(i => i._id.toString() === itemId);
@@ -789,8 +790,7 @@ exports.editItemTransaksi = async (req, res) => {
     // ── Update saldo sumber dana (modal berubah) ──────────
     if (item.sumberDana) {
       const proj = { _id: 1, saldo: 1 };
-      const akun = await Saldo.findOne({ akunId: item.sumberDana, ...(req.cabangFilter || {}) }, proj)
-                    || await Saldo.findOne({ akunId: item.sumberDana }, proj);
+      const akun = await Saldo.findOne({ akunId: item.sumberDana, ...cabangTransaksi(transaction, req) }, proj);
       if (akun) {
         let totalSelisih = 0;
 
@@ -1013,7 +1013,7 @@ exports.bayarHutang = async (req, res) => {
   let invoiceNumber;
   try {
     await session.withTransaction(async () => {
-      const transaction = await Transaction.findById(req.params.id).session(session);
+      const transaction = await Transaction.findOne({ _id: req.params.id, ...cabangQ }).session(session);
       if (!transaction) throw { status: 404, message: 'Transaksi tidak ditemukan' };
       if (transaction.paymentStatus === 'lunas') throw { status: 400, message: 'Hutang sudah lunas' };
       if (transaction.isVoid) throw { status: 400, message: 'Transaksi sudah dibatalkan' };
@@ -1060,7 +1060,7 @@ exports.bayarHutang = async (req, res) => {
 
       // Update record piutang: catat akun tujuan supaya rollback saat delete/edit akurat
       await Finance.findOneAndUpdate(
-        { description: { $regex: transaction.invoiceNumber }, type: 'piutang' },
+        { description: { $regex: transaction.invoiceNumber }, type: 'piutang', ...cabangQ },
         { isPaid: true, sumberDana: akun.akunId, sumberDanaName: akun.namaAkun, paidDate: new Date() },
         { session }
       );

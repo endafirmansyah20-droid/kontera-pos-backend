@@ -69,7 +69,7 @@ exports.getAll = async (req, res) => {
 // GET /api/service/:id
 exports.getOne = async (req, res) => {
   try {
-    const doc = await ServiceTransaction.findById(req.params.id).populate('createdBy', 'name');
+    const doc = await ServiceTransaction.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).populate('createdBy', 'name');
     if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
     res.json({ success: true, data: doc });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -142,8 +142,10 @@ exports.create = async (req, res) => {
 // PUT /api/service/:id — update (termasuk ganti status)
 exports.update = async (req, res) => {
   try {
-    const doc = await ServiceTransaction.findById(req.params.id);
+    const doc = await ServiceTransaction.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
+
+    delete req.body.cabang; // servis tidak boleh dipindah ke cabang lain
 
     // Jika status berubah jadi 'diambil' dan belum dibayar → otomatis lunas
     const { status, isPaid } = req.body;
@@ -246,7 +248,7 @@ exports.voidService = async (req, res) => {
     let notFound = false;
 
     await session.withTransaction(async () => {
-      const doc = await ServiceTransaction.findById(req.params.id).session(session);
+      const doc = await ServiceTransaction.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).session(session);
       if (!doc) { notFound = true; return; }
 
       // Cabut poin member jika transaksi sudah diambil & ada customerId
@@ -346,7 +348,8 @@ exports.createFinance = async (req, res) => {
 // PUT /api/service/finance/:id
 exports.updateFinance = async (req, res) => {
   try {
-    const doc = await ServiceFinance.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const { cabang, ...isi } = req.body; // catatan tidak boleh dipindah ke cabang lain
+    const doc = await ServiceFinance.findOneAndUpdate({ _id: req.params.id, ...(req.cabangFilter || {}) }, isi, { new: true });
     if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
     res.json({ success: true, data: doc });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -355,7 +358,8 @@ exports.updateFinance = async (req, res) => {
 // DELETE /api/service/finance/:id
 exports.deleteFinance = async (req, res) => {
   try {
-    await ServiceFinance.findByIdAndDelete(req.params.id);
+    const doc = await ServiceFinance.findOneAndDelete({ _id: req.params.id, ...(req.cabangFilter || {}) });
+    if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
     res.json({ success: true, message: 'Dihapus' });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -550,7 +554,7 @@ exports.getClosingList = async (req, res) => {
 // GET /api/service/closing/:id — detail arsip transaksi bulan tertentu
 exports.getClosingDetail = async (req, res) => {
   try {
-    const closing = await ServiceClosing.findById(req.params.id).populate('closedBy', 'name');
+    const closing = await ServiceClosing.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).populate('closedBy', 'name');
     if (!closing) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
     const txs = await ServiceTransaction.find({ _id: { $in: closing.transactionIds } })
       .populate('createdBy', 'name').sort({ receivedAt: -1 });

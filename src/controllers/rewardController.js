@@ -40,7 +40,8 @@ exports.createReward = async (req, res) => {
 // ─── PUT: update reward (admin/owner) ────────────────────────
 exports.updateReward = async (req, res) => {
   try {
-    const reward = await Reward.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const { cabang, ...isi } = req.body; // hadiah tidak boleh dipindah ke cabang lain
+    const reward = await Reward.findOneAndUpdate({ _id: req.params.id, ...(req.cabangFilter || {}) }, isi, { new: true });
     if (!reward) return res.status(404).json({ success: false, message: 'Reward tidak ditemukan' });
     res.json({ success: true, data: reward });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -49,7 +50,8 @@ exports.updateReward = async (req, res) => {
 // ─── DELETE: hapus reward (admin/owner) ──────────────────────
 exports.deleteReward = async (req, res) => {
   try {
-    await Reward.findByIdAndDelete(req.params.id);
+    const reward = await Reward.findOneAndDelete({ _id: req.params.id, ...(req.cabangFilter || {}) });
+    if (!reward) return res.status(404).json({ success: false, message: 'Reward tidak ditemukan' });
     res.json({ success: true });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -59,11 +61,11 @@ exports.redeemReward = async (req, res) => {
   try {
     const { customerId, rewardId } = req.body;
 
-    const customer = await Customer.findById(customerId);
+    const customer = await Customer.findOne({ _id: customerId, ...(req.cabangFilter || {}) });
     if (!customer) return res.status(404).json({ success: false, message: 'Pelanggan tidak ditemukan' });
     if (!customer.isMember) return res.status(400).json({ success: false, message: 'Pelanggan bukan member' });
 
-    const reward = await Reward.findById(rewardId);
+    const reward = await Reward.findOne({ _id: rewardId, ...(req.cabangFilter || {}) });
     if (!reward || !reward.isActive) return res.status(404).json({ success: false, message: 'Hadiah tidak tersedia' });
     if (reward.stock <= 0) return res.status(400).json({ success: false, message: 'Stok hadiah habis' });
     if (customer.points < reward.pointsRequired) return res.status(400).json({

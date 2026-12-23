@@ -2,8 +2,9 @@
 const router = require('express').Router();
 const ctrl = require('../controllers/authController');
 const { protect, adminOnly, ownerOnly } = require('../middleware/auth');
+const { batasLogin } = require('../utils/batasLogin');
 
-router.post('/login', ctrl.login);
+router.post('/login', batasLogin('toko'), ctrl.login);
 router.post('/google', ctrl.googleLogin);
 router.post('/register', protect, ownerOnly, ctrl.register); // owner/superadmin
 router.get('/me', protect, ctrl.getMe);

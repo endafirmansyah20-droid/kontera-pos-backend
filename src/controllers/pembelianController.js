@@ -5,6 +5,35 @@ const Saldo = require('../models/Saldo');
 const { StockLog } = require('../models/index');
 const { sesuaikanBatch } = require('../utils/batchPembelian');
 
+// Barang yang akan dikurangi lebih banyak daripada stok yang tersisa (sebagian sudah
+// terjual). Tanpa peringatan ini stoknya diam-diam menjadi 0.
+// itemsBaru [] = seluruh pembelian dibatalkan.
+async function cariStokKurang(itemsLama, itemsBaru) {
+  const jumlahPer = (items) => {
+    const m = new Map();
+    for (const i of items) m.set(String(i.product), (m.get(String(i.product)) || 0) + Number(i.jumlah));
+    return m;
+  };
+  const lama = jumlahPer(itemsLama);
+  const baru = jumlahPer(itemsBaru);
+  const kurang = [];
+  for (const [id, jumlahLama] of lama) {
+    const dikurangi = jumlahLama - (baru.get(id) || 0);
+    if (dikurangi <= 0) continue;
+    const product = await Product.findById(id).select('name stock').lean();
+    if (product && dikurangi > (product.stock || 0)) {
+      kurang.push({ productId: id, productName: product.name, stok: product.stock || 0, dikurangi });
+    }
+  }
+  return kurang;
+}
+
+// Hanya aktif bila aplikasi mengirim cekStok:true, supaya APK lama yang belum punya
+// jendela peringatan tetap bekerja seperti biasa. Belum ada data yang berubah saat ini dikirim.
+const kirimStokKurang = (res, stokKurang) => res.status(409).json({
+  success: false, stokKurang, message: 'Jumlah yang dikurangi melebihi sisa stok',
+});
+
 // GET semua pembelian
 exports.getAll = async (req, res) => {
   try {
@@ -163,6 +192,11 @@ exports.batalkan = async (req, res) => {
     if (!pembelian) return res.status(404).json({ success: false, message: 'Data tidak ditemukan' });
     if (pembelian.isBatal) return res.status(400).json({ success: false, message: 'Pembelian sudah dibatalkan' });
 
+    if (req.body.cekStok === true) {
+      const stokKurang = await cariStokKurang(pembelian.items, []);
+      if (stokKurang.length) return kirimStokKurang(res, stokKurang);
+    }
+
     // Kembalikan stok
     for (const item of pembelian.items) {
       const product = await Product.findById(item.product);
@@ -220,6 +254,10 @@ exports.edit = async (req, res) => {
         if (!Number.isInteger(i.jumlah) || i.jumlah < 1) return res.status(400).json({ success: false, message: 'Jumlah barang tidak valid' });
         if (!Number.isFinite(i.hargaModalBaru) || i.hargaModalBaru < 0) return res.status(400).json({ success: false, message: 'Harga modal tidak valid' });
       }
+    }
+    if (req.body.cekStok === true && Array.isArray(items)) {
+      const stokKurang = await cariStokKurang(pembelian.items, items);
+      if (stokKurang.length) return kirimStokKurang(res, stokKurang);
     }
     const tanggalLama = pembelian.tanggal;
     const modalTidakBerubah = []; // produk yang stok dari pembelian ini sudah habis

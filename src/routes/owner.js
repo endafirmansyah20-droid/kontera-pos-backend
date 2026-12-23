@@ -15,6 +15,7 @@ const {
   ownerListAbsensi, ownerSummaryAbsensi, ownerDetailAbsensi,
   ownerApproveAbsensi, ownerSetCabangLokasi, ownerApproveLembur,
 } = require('../controllers/absensiController');
+const perangkatNotif = require('../controllers/perangkatNotifController');
 const { protect, superAdminOnly, ownerStrict } = require('../middleware/auth');
 
 // Guard: hanya owner (bukan admin/karyawan) yang boleh akses endpoint /api/owner/*
@@ -55,6 +56,8 @@ router.get('/pembelian-riwayat',                  protect,         getPembelianR
 router.get('/pembelian/:id',                      protect,         getPembelianDetail);
 router.get('/reports/monthly',                    protect,         getOwnerReportsMonthly);
 router.get('/notifications',                      protect,         getOwnerNotifications);
+router.post('/perangkat-notif',                   protect, ownerStrict, perangkatNotif.daftar);
+router.delete('/perangkat-notif',                 protect,         perangkatNotif.hapus);
 
 // ── Absensi (lintas cabang milik owner) ─────────────────────────────────────
 router.get('/absensi',                            protect, ownerOnly, ownerListAbsensi);

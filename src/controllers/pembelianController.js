@@ -34,6 +34,17 @@ const kirimStokKurang = (res, stokKurang) => res.status(409).json({
   success: false, stokKurang, message: 'Jumlah yang dikurangi melebihi sisa stok',
 });
 
+// Ubah expiryDate tiap item menjadi Date atau null. undefined dibiarkan (aplikasi lama
+// tidak mengirimnya). Return false kalau ada tanggal yang tidak valid.
+function rapikanExpiry(items) {
+  for (const i of items) {
+    if (i.expiryDate === undefined) continue;
+    i.expiryDate = i.expiryDate ? new Date(i.expiryDate) : null;
+    if (i.expiryDate && isNaN(i.expiryDate)) return false;
+  }
+  return true;
+}
+
 // GET semua pembelian
 exports.getAll = async (req, res) => {
   try {
@@ -60,6 +71,7 @@ exports.create = async (req, res) => {
   try {
     const { items, supplier, tanggal, catatan } = req.body;
     if (!items || items.length === 0) return res.status(400).json({ success: false, message: 'Tidak ada item' });
+    if (!rapikanExpiry(items)) return res.status(400).json({ success: false, message: 'Tanggal kedaluwarsa tidak valid' });
 
     const processedItems = [];
     let totalHarga = 0;
@@ -88,6 +100,7 @@ exports.create = async (req, res) => {
         selisihModal,
         perluUpdateHarga,
         subtotal,
+        expiryDate: item.expiryDate || null,
       });
 
       totalHarga += subtotal;
@@ -116,6 +129,7 @@ exports.create = async (req, res) => {
         purchasePrice: hargaModalBaru,
         receivedDate: tanggal ? new Date(tanggal) : new Date(),
         pembelian: pembelianId,
+        expiryDate: item.expiryDate || null,
       });
       product.markModified('stockBatches');
       await product.save();
@@ -254,6 +268,7 @@ exports.edit = async (req, res) => {
         if (!Number.isInteger(i.jumlah) || i.jumlah < 1) return res.status(400).json({ success: false, message: 'Jumlah barang tidak valid' });
         if (!Number.isFinite(i.hargaModalBaru) || i.hargaModalBaru < 0) return res.status(400).json({ success: false, message: 'Harga modal tidak valid' });
       }
+      if (!rapikanExpiry(items)) return res.status(400).json({ success: false, message: 'Tanggal kedaluwarsa tidak valid' });
     }
     if (req.body.cekStok === true && Array.isArray(items)) {
       const stokKurang = await cariStokKurang(pembelian.items, items);
@@ -265,7 +280,10 @@ exports.edit = async (req, res) => {
     // Update field dasar
     if (supplier !== undefined) pembelian.supplier = supplier;
     if (catatan !== undefined) pembelian.catatan = catatan;
-    if (tanggal !== undefined) pembelian.tanggal = new Date(tanggal);
+    // APK lama mengirim balik jam UTC tanpa zona waktu ("2026-12-20T07:41") walau tanggalnya
+    // tidak diubah; kalau langsung dibaca sebagai WIB, tanggal pembelian mundur 7 jam tiap diedit.
+    const tanggalTetap = tanggalLama && tanggal === new Date(tanggalLama).toISOString().slice(0, 16);
+    if (tanggal !== undefined && !tanggalTetap) pembelian.tanggal = new Date(tanggal);
 
     // Update items jika dikirim
     if (items && Array.isArray(items)) {
@@ -325,7 +343,7 @@ exports.edit = async (req, res) => {
 
       for (const ni of items) {
         // Barang lama di pembelian ini selalu dipertahankan; barang lain harus milik cabang ini
-        const barangLama = pembelian.items.some(i => String(i.product) === String(ni.product));
+        const barangLama = pembelian.items.find(i => String(i.product) === String(ni.product));
         const product = await Product.findOne({ _id: ni.product, ...(barangLama ? {} : (req.cabangFilter || {})) });
         if (!product) continue;
         const subtotal = ni.hargaModalBaru * ni.jumlah;
@@ -340,6 +358,7 @@ exports.edit = async (req, res) => {
           selisihModal: ni.hargaModalBaru - (ni.hargaModalLama || ni.hargaModalBaru),
           perluUpdateHarga: false,
           subtotal,
+          expiryDate: (ni.expiryDate === undefined ? barangLama?.expiryDate : ni.expiryDate) || null,
         });
         totalHarga += subtotal;
         totalItem += ni.jumlah;

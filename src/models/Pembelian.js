@@ -11,6 +11,7 @@ const pembelianItemSchema = new mongoose.Schema({
   selisihModal: { type: Number, default: 0 },
   perluUpdateHarga: { type: Boolean, default: false },
   subtotal: { type: Number, default: 0 },
+  expiryDate: { type: Date, default: null }, // opsional, tanggal kedaluwarsa barang dari pembelian ini
 });
 
 const pembelianSchema = new mongoose.Schema({

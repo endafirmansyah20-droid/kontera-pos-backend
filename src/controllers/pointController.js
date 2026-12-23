@@ -11,7 +11,7 @@ async function calcEarnPoints(totalBelanja, cabangFilter = {}) {
 // ─── GET: info poin pelanggan ─────────────────────────────────
 exports.getCustomerPoints = async (req, res) => {
   try {
-    const customer = await Customer.findById(req.params.id).select('name phone points totalPoints isMember memberSince');
+    const customer = await Customer.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).select('name phone points totalPoints isMember memberSince');
     if (!customer) return res.status(404).json({ success: false, message: 'Pelanggan tidak ditemukan' });
 
     const settings  = await Settings.findOne(req.cabangFilter || {});
@@ -28,7 +28,7 @@ exports.getCustomerPoints = async (req, res) => {
 exports.addPointsManual = async (req, res) => {
   try {
     const { points, description } = req.body;
-    const customer = await Customer.findById(req.params.id);
+    const customer = await Customer.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!customer) return res.status(404).json({ success: false, message: 'Pelanggan tidak ditemukan' });
 
     customer.points      += points;
@@ -49,7 +49,7 @@ exports.addPointsManual = async (req, res) => {
 // ─── POST: aktivasi member ────────────────────────────────────
 exports.activateMember = async (req, res) => {
   try {
-    const customer = await Customer.findById(req.params.id);
+    const customer = await Customer.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
     if (!customer) return res.status(404).json({ success: false, message: 'Pelanggan tidak ditemukan' });
 
     // Cek apakah sudah member
@@ -86,7 +86,7 @@ exports.previewPoints = async (req, res) => {
 exports.earnPointsAfterTransaction = async (customerId, transactionId, items, userId, cabangFilter) => {
   try {
     if (!customerId) return 0;
-    const customer = await Customer.findById(customerId);
+    const customer = await Customer.findOne({ _id: customerId, ...(cabangFilter || {}) });
     if (!customer || !customer.isMember) return 0;
 
     // Ambil settings per cabang — jangan fallback ke doc arbitrary lintas cabang.
@@ -137,7 +137,7 @@ exports.earnPointsAfterTransaction = async (customerId, transactionId, items, us
 exports.redeemPoints = async (req, res) => {
   try {
     const { customerId, pointsToRedeem } = req.body;
-    const customer = await Customer.findById(customerId);
+    const customer = await Customer.findOne({ _id: customerId, ...(req.cabangFilter || {}) });
     if (!customer) return res.status(404).json({ success: false, message: 'Pelanggan tidak ditemukan' });
     if (!customer.isMember) return res.status(400).json({ success: false, message: 'Pelanggan bukan member' });
 

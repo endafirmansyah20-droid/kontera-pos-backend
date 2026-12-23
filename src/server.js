@@ -82,6 +82,8 @@ app.use('/api/rewards',  require('./routes/rewards'));
 app.use('/api/member',   require('./routes/member'));
 app.use('/api/investor', require('./routes/investor'));
 app.use('/api/absensi',  require('./routes/absensi'));
+app.use('/api/kritik-saran', require('./routes/kritikSaran'));
+app.use('/api/pengumuman', require('./routes/pengumuman'));
 
 // Error handling
 app.use((err, req, res, next) => {
@@ -97,5 +99,6 @@ mongoose.connect(process.env.MONGODB_URI)
     await require('./utils/saldo').pastikanRiwayatSudahDipindah();
     server.listen(PORT, HOST, () => console.log(`🚀 Server running on ${HOST}:${PORT}`));
     require('./utils/modalHarian').mulaiPenjadwalModalHarian();
+    require('./utils/notifStok').mulaiPenjadwalNotifStok();
   })
   .catch(err => { console.error('MongoDB Error:', err); if (mongoose.connection.readyState === 1) process.exit(1); });

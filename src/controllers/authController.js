@@ -60,7 +60,9 @@ exports.register = async (req, res) => {
 exports.login = async (req, res) => {
   try {
     const { username, password } = req.body;
-    if (!username || !password) return res.status(400).json({ success: false, message: 'Username dan password wajib diisi' });
+    // Harus teks: objek seperti { "$ne": null } akan dibaca database sebagai perintah pencarian
+    if (!username || !password || typeof username !== 'string' || typeof password !== 'string')
+      return res.status(400).json({ success: false, message: 'Username dan password wajib diisi' });
 
     const query = String(username).includes('@')
       ? { email: String(username).toLowerCase().trim() }

@@ -1,4 +1,6 @@
+const mongoose = require('mongoose');
 const Product = require('../models/Product');
+const Cabang = require('../models/Cabang');
 const { StockLog } = require('../models/index');
 
 exports.getProducts = async (req, res) => {
@@ -91,6 +93,63 @@ exports.createProduct = async (req, res) => {
     res.status(201).json({ success: true, data: product });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// Owner: salin produk dari cabang lain miliknya ke cabang yang sedang dipilih.
+// Stok mulai 0. Kode yang sudah ada di cabang tujuan dilewati, tidak ditimpa.
+const sedangImpor = new Set(); // cegah klik ganda membuat produk dobel (server satu proses)
+const rapikanKode = (k) => String(k || '').trim().toUpperCase();
+
+exports.importProducts = async (req, res) => {
+  const { dariCabang, productIds } = req.body;
+  const tujuan = String(req.user.cabang._id);
+  if (typeof dariCabang !== 'string' || !mongoose.isValidObjectId(dariCabang)) {
+    return res.status(400).json({ success: false, message: 'Pilih cabang asal' });
+  }
+  if (dariCabang === tujuan) {
+    return res.status(400).json({ success: false, message: 'Cabang asal dan tujuan tidak boleh sama' });
+  }
+  if (!Array.isArray(productIds) || !productIds.length
+    || !productIds.every(id => typeof id === 'string' && mongoose.isValidObjectId(id))) {
+    return res.status(400).json({ success: false, message: 'Pilih produk yang mau diimpor' });
+  }
+  if (sedangImpor.has(tujuan)) {
+    return res.status(409).json({ success: false, message: 'Impor ke cabang ini masih berjalan, tunggu sebentar' });
+  }
+  sedangImpor.add(tujuan);
+  try {
+    const asal = await Cabang.findOne({ _id: dariCabang, owner: req.user._id }).select('nama').lean();
+    if (!asal) return res.status(403).json({ success: false, message: 'Cabang asal bukan milik kamu' });
+
+    const [sumber, sudahAda] = await Promise.all([
+      Product.find({ _id: { $in: productIds }, cabang: asal._id, isActive: { $ne: false } }).sort('name').lean(),
+      Product.find({ cabang: req.user.cabang._id }).select('code').lean(),
+    ]);
+    const kode = new Set(sudahAda.map(p => rapikanKode(p.code)));
+    const baru = [], gagal = [];
+    let dilewati = 0;
+    for (const p of sumber) {
+      const k = rapikanKode(p.code);
+      if (kode.has(k)) { dilewati++; continue; }
+      const salinan = new Product({
+        code: k, name: p.name, category: p.category, type: p.type, description: p.description,
+        sellPrice: p.sellPrice, minStock: p.minStock, unit: p.unit,
+        provider: p.provider, denomination: p.denomination, cabang: req.user.cabang._id,
+        // Modal barang fisik datang dari pembelian di cabang tujuan, jadi tidak ikut disalin
+        ...(p.type === 'fisik' ? { hargaGrosir: p.hargaGrosir || 0 } : { purchasePrice: p.purchasePrice }),
+      });
+      // Produk lama bisa punya data yang sudah tidak sah; laporkan, jangan gagalkan semuanya
+      if (salinan.validateSync()) { gagal.push(p.name || p.code); continue; }
+      kode.add(k);
+      baru.push(salinan);
+    }
+    if (baru.length) await Product.insertMany(baru);
+    res.status(201).json({ success: true, data: { diimpor: baru.length, dilewati, gagal } });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  } finally {
+    sedangImpor.delete(tujuan);
   }
 };
 

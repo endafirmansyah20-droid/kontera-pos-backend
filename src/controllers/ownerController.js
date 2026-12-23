@@ -1983,8 +1983,20 @@ exports.getOwnerNotifications = async (req, res) => {
     const cabangs = await Cabang.find({ owner: owner._id, isActive: true })
       .select('_id nama kode').lean();
 
+    // Pengumuman dari developer ikut tampil di lonceng Owner.
+    const { untukUser } = require('../utils/pengumuman');
+    const pengumuman = (await untukUser(owner)).map(p => ({
+      id: `pengumuman-${p._id}`,
+      type: 'pengumuman',
+      severity: 'info',
+      title: p.judul,
+      message: p.isi,
+      meta: { dibaca: p.dibaca },
+      createdAt: p.createdAt,
+    }));
+
     if (!cabangs.length) {
-      return res.json({ success: true, data: [], total: 0 });
+      return res.json({ success: true, data: pengumuman, total: pengumuman.length });
     }
 
     const cabangIds  = cabangs.map(c => c._id);
@@ -2075,7 +2087,7 @@ exports.getOwnerNotifications = async (req, res) => {
       }).select('code name type stock purchasePrice sellPrice hargaGrosir stockBatches cabang').lean(),
     ]);
 
-    const items = [];
+    const items = [...pengumuman];
 
     // (i) Harga rugi — kondisi real-time seperti stok menipis: tetap muncul
     // sampai harga jual/grosir dinaikkan atau stok mahalnya habis. Ditaruh

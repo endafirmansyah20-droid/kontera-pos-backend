@@ -23,7 +23,7 @@ function buatPengirim(kunci) {
   });
   const url = `https://fcm.googleapis.com/v1/projects/${kunci.project_id}/messages:send`;
 
-  return async function kirim(token, { judul, isi, data }) {
+  return async function kirim(token, { judul, isi, data, kanal = 'stok-habis' }) {
     try {
       const { token: akses } = await auth.getAccessToken();
       const res = await fetch(url, {
@@ -35,7 +35,7 @@ function buatPengirim(kunci) {
             token,
             notification: { title: judul, body: isi },
             data,
-            android: { priority: 'HIGH', ttl: '86400s', notification: { channel_id: 'stok-habis' } },
+            android: { priority: 'HIGH', ttl: '86400s', notification: { channel_id: kanal } },
           },
         }),
       });
@@ -53,4 +53,14 @@ function buatPengirim(kunci) {
   };
 }
 
-module.exports = { LOKASI_KUNCI, bacaKunci, buatPengirim };
+// Satu pengirim dipakai bersama. null = server ini tidak punya kunci Firebase.
+let bersama;
+function ambilPengirim() {
+  if (bersama === undefined) {
+    const kunci = bacaKunci();
+    bersama = kunci ? buatPengirim(kunci) : null;
+  }
+  return bersama;
+}
+
+module.exports = { LOKASI_KUNCI, bacaKunci, buatPengirim, ambilPengirim };

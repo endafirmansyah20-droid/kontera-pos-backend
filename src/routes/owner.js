@@ -56,7 +56,7 @@ router.get('/pembelian-riwayat',                  protect,         getPembelianR
 router.get('/pembelian/:id',                      protect,         getPembelianDetail);
 router.get('/reports/monthly',                    protect,         getOwnerReportsMonthly);
 router.get('/notifications',                      protect,         getOwnerNotifications);
-router.post('/perangkat-notif',                   protect, ownerStrict, perangkatNotif.daftar);
+router.post('/perangkat-notif',                   protect,         perangkatNotif.daftar);
 router.delete('/perangkat-notif',                 protect,         perangkatNotif.hapus);
 
 // ── Absensi (lintas cabang milik owner) ─────────────────────────────────────

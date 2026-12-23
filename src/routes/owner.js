@@ -6,10 +6,10 @@ const {
   getUsers, getUserDetail, tambahUser, toggleUser, editUser, resetUserPassword,
   getEmployeeStats, getEmployeeTransactions, getCabangSummary, getRecentActivity,
   getHourlyChart, getDashboardWidgets, getPenjualanAnalytics, toggleCabang,
-  getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics,
+  getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics, getServiceFinance,
   getClosingRiwayat, getClosingDetail,
   getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly,
-  getOwnerNotifications, setTargetCabang
+  getOwnerNotifications, setTargetCabang, getModalHarian
 } = require('../controllers/ownerController');
 const {
   ownerListAbsensi, ownerSummaryAbsensi, ownerDetailAbsensi,
@@ -39,6 +39,7 @@ router.put('/users/:userId/reset-password',       protect,         resetUserPass
 router.get('/employee-stats',                     protect,         getEmployeeStats);
 router.get('/employee-transactions',              protect,         getEmployeeTransactions);
 router.get('/cabang-summary',                     protect,         getCabangSummary);
+router.get('/modal-harian',                       protect, ownerOnly, getModalHarian);
 router.get('/recent-activity',                    protect,         getRecentActivity);
 router.get('/hourly-chart',                       protect,         getHourlyChart);
 router.get('/dashboard-widgets',                  protect,         getDashboardWidgets);
@@ -46,6 +47,7 @@ router.get('/penjualan-analytics',                protect,         getPenjualanA
 router.get('/service-summary',                    protect,         getServiceSummary);
 router.get('/service-list',                       protect,         getServiceList);
 router.get('/service-analytics',                  protect,         getServiceAnalytics);
+router.get('/service-finance',                    protect,         getServiceFinance);
 router.get('/service/:id',                        protect,         getServiceDetail);
 router.get('/closing-riwayat',                    protect,         getClosingRiwayat);
 router.get('/closing/:id',                        protect,         getClosingDetail);

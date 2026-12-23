@@ -96,5 +96,6 @@ mongoose.connect(process.env.MONGODB_URI)
     console.log('✅ MongoDB Connected');
     await require('./utils/saldo').pastikanRiwayatSudahDipindah();
     server.listen(PORT, HOST, () => console.log(`🚀 Server running on ${HOST}:${PORT}`));
+    require('./utils/modalHarian').mulaiPenjadwalModalHarian();
   })
   .catch(err => { console.error('MongoDB Error:', err); if (mongoose.connection.readyState === 1) process.exit(1); });

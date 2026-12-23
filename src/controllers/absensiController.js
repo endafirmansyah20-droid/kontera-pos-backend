@@ -547,6 +547,16 @@ exports.ownerListAbsensi = async (req, res) => {
         if (isNaN(d.getTime())) return res.status(400).json({ success: false, message: 'endDate tidak valid' });
         query.tanggal.$lte = new Date(normalizeTanggalWIB(d).getTime() + 24 * 60 * 60 * 1000 - 1);
       }
+    } else if (req.query.bulan) {
+      // Sama dengan ownerSummaryAbsensi agar isi daftar cocok dengan angka ringkasan.
+      const m = String(req.query.bulan).match(/^(\d{4})-(\d{2})$/);
+      if (!m) return res.status(400).json({ success: false, message: 'Format bulan harus YYYY-MM' });
+      const y = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10) - 1;
+      query.tanggal = {
+        $gte: normalizeTanggalWIB(new Date(y, mo, 1)),
+        $lt:  normalizeTanggalWIB(new Date(y, mo + 1, 1)),
+      };
     }
 
     if (req.query.user) {
@@ -558,8 +568,10 @@ exports.ownerListAbsensi = async (req, res) => {
     if (req.query.status && ['hadir', 'izin', 'sakit', 'cuti'].includes(req.query.status)) {
       query.status = req.query.status;
     }
-    if (req.query.approvalStatus && ['pending', 'disetujui', 'ditolak'].includes(req.query.approvalStatus)) {
-      query.approvalStatus = req.query.approvalStatus;
+    // `approval` = nama lama yang dikirim APK versi sebelumnya; tetap diterima.
+    const approvalQ = req.query.approvalStatus || req.query.approval;
+    if (approvalQ && ['pending', 'disetujui', 'ditolak'].includes(approvalQ)) {
+      query.approvalStatus = approvalQ;
     }
 
     const page  = Math.max(parseInt(req.query.page)  || 1, 1);

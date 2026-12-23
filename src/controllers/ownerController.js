@@ -3,6 +3,7 @@ const User         = require('../models/User');
 const Cabang       = require('../models/Cabang');
 const Subscription = require('../models/Subscription');
 const jwt          = require('jsonwebtoken');
+const { hitungModalCabang, tanggalWIB } = require('../utils/modalHarian');
 
 const REKENING = [
   { bank: 'BCA',     no: '1093049059',     nama: 'Enda Firmansyah' },
@@ -547,12 +548,74 @@ exports.getEmployeeTransactions = async (req, res) => {
 };
 
 
+// ── Modal Harian ──────────────────────────────────────────────────
+// GET /api/owner/modal-harian?cabang=<id>&hari=14
+// hariIni dihitung langsung; riwayat diambil dari catatan malam (ModalHarian).
+// Hari tanpa catatan dikirim dengan tercatat:false, tidak diisi angka.
+exports.getModalHarian = async (req, res) => {
+  try {
+    const ModalHarian = require('../models/ModalHarian');
+    const owner = req.user;
+    const hari = Math.min(Math.max(parseInt(req.query.hari, 10) || 14, 1), 90);
+
+    const semuaCabang = await Cabang.find({ owner: owner._id }).select('_id nama isActive').sort('nama').lean();
+    let cabangHariIni, cabangRiwayat;
+    if (req.query.cabang) {
+      if (!mongoose.isValidObjectId(req.query.cabang)) {
+        return res.status(400).json({ success: false, message: 'Cabang tidak valid' });
+      }
+      const one = semuaCabang.find(c => String(c._id) === String(req.query.cabang));
+      if (!one) return res.status(403).json({ success: false, message: 'Cabang bukan milik Anda' });
+      cabangHariIni = [one];
+      cabangRiwayat = [one._id];
+    } else {
+      // Sama dengan kartu Total Aset: hanya cabang aktif untuk angka hari ini.
+      cabangHariIni = semuaCabang.filter(c => c.isActive !== false);
+      cabangRiwayat = semuaCabang.map(c => c._id);
+    }
+
+    const KOSONG = { kasTunai: 0, brankas: 0, saldoDigital: 0, nilaiStok: 0, total: 0 };
+    const tambah = (a, b) => ({
+      kasTunai: a.kasTunai + (b.kasTunai || 0), brankas: a.brankas + (b.brankas || 0),
+      saldoDigital: a.saldoDigital + (b.saldoDigital || 0), nilaiStok: a.nilaiStok + (b.nilaiStok || 0),
+      total: a.total + (b.total || 0),
+    });
+
+    // Daftar tanggal WIB: kemarin mundur `hari` hari.
+    const hariIniStr = tanggalWIB();
+    const tanggalList = [];
+    for (let i = 1; i <= hari; i++) tanggalList.push(tanggalWIB(new Date(Date.now() - i * 86400000)));
+
+    const [modalSekarang, catatan] = await Promise.all([
+      Promise.all(cabangHariIni.map(c => hitungModalCabang(c._id))),
+      ModalHarian.find({ cabang: { $in: cabangRiwayat }, tanggal: { $in: tanggalList } })
+        .select('tanggal kasTunai brankas saldoDigital nilaiStok total').lean(),
+    ]);
+
+    const perTanggal = {};
+    for (const r of catatan) {
+      perTanggal[r.tanggal] = tambah(perTanggal[r.tanggal] || { ...KOSONG }, r);
+    }
+
+    res.json({
+      success: true,
+      data: {
+        cabangList: semuaCabang,
+        hariIni: { tanggal: hariIniStr, ...modalSekarang.reduce(tambah, { ...KOSONG }) },
+        riwayat: tanggalList.map(t => perTanggal[t]
+          ? { tanggal: t, tercatat: true, ...perTanggal[t] }
+          : { tanggal: t, tercatat: false }),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // ── Get Summary Cabang untuk Owner Dashboard ─────────────────────
 exports.getCabangSummary = async (req, res) => {
   try {
     const Transaction = require('../models/Transaction');
-    const Saldo = require('../models/Saldo');
-    const Product = require('../models/Product');
     const owner = req.user;
 
     // Filter opsional ?cabang=<id> — dipakai halaman detail cabang untuk
@@ -593,7 +656,7 @@ exports.getCabangSummary = async (req, res) => {
       Promise.all(cabangs.map(async c => {
         const cabangQ = { cabang: c._id };
 
-        const [harian, mingguan, bulanan, saldos, nilaiStokRes, jumlahKaryawan] = await Promise.all([
+        const [harian, mingguan, bulanan, modal, jumlahKaryawan] = await Promise.all([
           Transaction.aggregate([
             { $match: { ...cabangQ, type: 'penjualan', isVoid: { $ne: true }, transactionDate: { $gte: todayStart, $lte: todayEnd } } },
             { $group: { _id: null, omset: { $sum: '$total' }, laba: { $sum: '$totalProfit' }, count: { $sum: 1 } } }
@@ -606,20 +669,12 @@ exports.getCabangSummary = async (req, res) => {
             { $match: { ...cabangQ, type: 'penjualan', isVoid: { $ne: true }, transactionDate: { $gte: monthStart } } },
             { $group: { _id: null, omset: { $sum: '$total' }, laba: { $sum: '$totalProfit' }, count: { $sum: 1 } } }
           ]),
-          Saldo.find({ ...cabangQ, isActive: true }).select('akunId saldo'),
-          Product.aggregate([
-            { $match: { cabang: c._id, type: 'fisik', isActive: true } },
-            { $unwind: '$stockBatches' },
-            { $match: { 'stockBatches.remainingQty': { $gt: 0 } } },
-            { $group: { _id: null, nilaiStok: { $sum: { $multiply: ['$stockBatches.remainingQty', '$stockBatches.purchasePrice'] } } } }
-          ]),
+          hitungModalCabang(c._id),
           User.countDocuments({ cabang: c._id, role: { $in: ['admin', 'karyawan'] }, isActive: true }),
         ]);
 
-        const kasTunai    = saldos.find(s => s.akunId.startsWith('tunai'))?.saldo || 0;
-        const brankas     = saldos.find(s => s.akunId === 'brankas')?.saldo || 0;
-        const saldoDigital= saldos.filter(s => !s.akunId.startsWith('tunai') && s.akunId !== 'brankas').reduce((t,s) => t + s.saldo, 0);
-        const nilaiStok   = nilaiStokRes[0]?.nilaiStok || 0;
+        // Rumus bersama dengan Modal Harian (utils/modalHarian.js).
+        const { kasTunai, brankas, saldoDigital, nilaiStok } = modal;
 
         return {
           _id: c._id, nama: c.nama, kode: c.kode, isActive: c.isActive,
@@ -1396,6 +1451,13 @@ exports.getServiceList = async (req, res) => {
       cabang: { $in: scope.scopedCabangIds },
       isVoid: { $ne: true },
     };
+    // Hanya bila diminta (ikutPeriode=1): APK lama mengirim range tapi mengandalkan
+    // daftar servis terbaru dari semua tanggal.
+    if (req.query.ikutPeriode === '1') {
+      const range = parseServiceRange(req.query.range);
+      if (range.error) return res.status(400).json({ success: false, message: range.error });
+      query.receivedAt = { $gte: range.start, $lte: range.end };
+    }
     if (status) query.status = status;
     if (search) {
       const re = new RegExp(search, 'i');
@@ -1419,6 +1481,70 @@ exports.getServiceList = async (req, res) => {
     ]);
 
     res.json({ success: true, data, total, page, limit });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+
+// ── GET /api/owner/service-finance ────────────────────────────────
+// Keuangan servis lintas cabang milik owner (hanya melihat). Rumus sama dengan
+// getSummary di serviceController (tab Keuangan Servis admin).
+exports.getServiceFinance = async (req, res) => {
+  try {
+    const ServiceTransaction = require('../models/ServiceTransaction');
+    const ServiceFinance     = require('../models/ServiceFinance');
+
+    const scope = await scopeOwnerCabangs(req);
+    if (scope.error) return res.status(scope.error.status).json({ success: false, message: scope.error.message });
+    const range = parseServiceRange(req.query.range);
+    if (range.error) return res.status(400).json({ success: false, message: range.error });
+
+    const { type } = req.query;
+    if (type && !['pemasukan', 'pengeluaran'].includes(type)) {
+      return res.status(400).json({ success: false, message: 'Tipe tidak valid' });
+    }
+    const page  = Math.max(parseInt(req.query.page)  || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
+
+    const cabang  = { $in: scope.scopedCabangIds };
+    const tanggal = { $gte: range.start, $lte: range.end };
+    const finQ    = { cabang, date: tanggal };
+    const listQ   = type ? { ...finQ, type } : finQ;
+
+    const [omsetAgg, finAgg, total, catatan] = await Promise.all([
+      ServiceTransaction.aggregate([
+        { $match: { cabang, isVoid: { $ne: true }, isPaid: true, paidAt: tanggal } },
+        { $group: { _id: null, total: { $sum: '$totalCost' } } },
+      ]),
+      ServiceFinance.aggregate([
+        { $match: finQ },
+        { $group: { _id: '$type', total: { $sum: '$amount' } } },
+      ]),
+      ServiceFinance.countDocuments(listQ),
+      ServiceFinance.find(listQ)
+        .sort({ date: -1, createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select('type amount description category date isAuto cabang')
+        .populate('cabang', 'nama')
+        .lean(),
+    ]);
+
+    const jumlah = t => finAgg.find(f => f._id === t)?.total || 0;
+    const omset            = omsetAgg[0]?.total || 0;
+    const totalPemasukan   = jumlah('pemasukan');
+    const totalPengeluaran = jumlah('pengeluaran');
+
+    res.json({
+      success: true,
+      data: {
+        omset, totalPemasukan, totalPengeluaran,
+        kasTunai:   totalPemasukan - totalPengeluaran,
+        labaBersih: omset - totalPengeluaran,
+        catatan, total, page, limit,
+      }
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -1477,9 +1603,10 @@ exports.getServiceAnalytics = async (req, res) => {
     const scope = await scopeOwnerCabangs(req);
     if (scope.error) return res.status(scope.error.status).json({ success: false, message: scope.error.message });
 
-    const now   = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-    const end   = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    // Tanpa ikutPeriode=1 (APK lama) tetap bulan berjalan
+    const range = parseServiceRange(req.query.ikutPeriode === '1' ? req.query.range : 'month');
+    if (range.error) return res.status(400).json({ success: false, message: range.error });
+    const { start, end } = range;
 
     const cabangMatch = { cabang: { $in: scope.scopedCabangIds }, isVoid: { $ne: true } };
 

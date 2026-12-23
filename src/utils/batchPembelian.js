@@ -32,6 +32,11 @@ exports.sesuaikanBatch = (product, { pembelianId, tanggal, itemLama, itemBaru })
     batch.purchasePrice = itemBaru.hargaModalBaru;
     batch.quantity = itemBaru.jumlah;
     batch.pembelian = pembelianId;
+    // undefined = aplikasi lama yang belum mengirim tanggal: biarkan apa adanya.
+    // Dikosongkan hanya bila tadinya terisi di pembelian ini.
+    if (itemBaru.expiryDate || (itemBaru.expiryDate === null && itemLama.expiryDate)) {
+      batch.expiryDate = itemBaru.expiryDate;
+    }
   }
 
   if (selisih > 0) {
@@ -43,6 +48,7 @@ exports.sesuaikanBatch = (product, { pembelianId, tanggal, itemLama, itemBaru })
       product.stockBatches.push({
         quantity: selisih, remainingQty: selisih,
         purchasePrice: itemBaru.hargaModalBaru, receivedDate: tanggal, pembelian: pembelianId,
+        expiryDate: (itemBaru.expiryDate === undefined ? itemLama.expiryDate : itemBaru.expiryDate) || null,
       });
     }
   } else if (selisih < 0) {

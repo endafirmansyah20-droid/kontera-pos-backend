@@ -3,6 +3,7 @@ const Transaction = require('../models/Transaction');
 const Product     = require('../models/Product');
 const { Customer, Finance, Settings, StockLog } = require('../models/index');
 const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
+const { nilaiStokProduk } = require('../utils/nilaiStok');
 
 // GET chart data dengan pilihan range 7 hari atau 30 hari
 exports.getChartData = async (req, res) => {
@@ -1269,17 +1270,12 @@ exports.getModalSummary = async (req, res) => {
     // Brankas dari saldo per cabang
     const brankas = saldos.find(s => s.akunId === 'brankas')?.saldo || 0;
 
-    // Modal produk fisik (stok × harga modal FIFO batch terlama)
+    // Modal produk fisik — rumus bersama dengan Owner (utils/nilaiStok.js).
+    // modalPerUnit = rata-rata, karena satu produk bisa punya beberapa harga beli.
     let modalProduk = 0;
     const produkDetail = products.map(p => {
-      let modalPerUnit = 0;
-      if (p.stockBatches && p.stockBatches.length > 0) {
-        const activeBatch = p.stockBatches.find(b => b.remainingQty > 0);
-        modalPerUnit = activeBatch ? activeBatch.purchasePrice : 0;
-      } else {
-        modalPerUnit = p.purchasePrice || 0;
-      }
-      const totalModal = modalPerUnit * (p.stock || 0);
+      const totalModal = nilaiStokProduk(p);
+      const modalPerUnit = p.stock > 0 ? Math.round(totalModal / p.stock) : 0;
       modalProduk += totalModal;
       return {
         name: p.name, code: p.code,
@@ -1330,9 +1326,8 @@ exports.exportModalExcel = async (req, res) => {
 
     let modalProduk = 0;
     const produkDetail = products.map(p => {
-      const activeBatch = (p.stockBatches || []).find(b => b.remainingQty > 0);
-      const modalPerUnit = activeBatch ? activeBatch.purchasePrice : (p.purchasePrice || 0);
-      const totalModal = modalPerUnit * (p.stock || 0);
+      const totalModal = nilaiStokProduk(p); // rumus bersama (utils/nilaiStok.js)
+      const modalPerUnit = p.stock > 0 ? Math.round(totalModal / p.stock) : 0;
       modalProduk += totalModal;
       return { name: p.name, code: p.code, stock: p.stock || 0, modalPerUnit, totalModal };
     }).sort((a, b) => b.totalModal - a.totalModal);
@@ -1427,9 +1422,8 @@ exports.exportModalPDF = async (req, res) => {
 
     let modalProduk = 0;
     const produkDetail = products.map(p => {
-      const activeBatch = (p.stockBatches || []).find(b => b.remainingQty > 0);
-      const modalPerUnit = activeBatch ? activeBatch.purchasePrice : (p.purchasePrice || 0);
-      const totalModal = modalPerUnit * (p.stock || 0);
+      const totalModal = nilaiStokProduk(p); // rumus bersama (utils/nilaiStok.js)
+      const modalPerUnit = p.stock > 0 ? Math.round(totalModal / p.stock) : 0;
       modalProduk += totalModal;
       return { name: p.name, code: p.code, stock: p.stock || 0, modalPerUnit, totalModal };
     }).sort((a, b) => b.totalModal - a.totalModal);

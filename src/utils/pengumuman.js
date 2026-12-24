@@ -20,7 +20,7 @@ async function saringanUntuk(user) {
   const cabangId = user.cabang?._id || user.cabang;
   const cabang = cabangId && await Cabang.findById(cabangId).select('owner').lean();
   if (cabang?.owner) {
-    pilihan.push({ dari: 'owner', pengirim: cabang.owner, $or: [{ semuaCabang: true }, { cabang: cabang._id }] });
+    pilihan.push({ dari: 'owner', pengirim: cabang.owner, $or: [{ semuaCabang: true }, { cabang: cabang._id }, { khusus: user._id }] });
   }
   return { createdAt: { $gte: sejak }, $or: pilihan };
 }
@@ -38,6 +38,7 @@ async function untukUser(user) {
 
 async function penerima(p) {
   if (p.dari === 'developer') return User.find({ role: { $in: p.peran }, isActive: true }).select('_id').lean();
+  if (p.khusus?.length) return User.find({ _id: { $in: p.khusus }, isActive: true }).select('_id').lean();
   const cabang = p.semuaCabang ? await Cabang.find({ owner: p.pengirim }).distinct('_id') : p.cabang;
   return User.find({ cabang: { $in: cabang }, role: { $in: STAF }, isActive: true }).select('_id').lean();
 }

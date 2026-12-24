@@ -9,6 +9,8 @@ const schema = new mongoose.Schema({
   // Dari Owner: semua cabang miliknya, atau cabang tertentu saja.
   semuaCabang: { type: Boolean, default: true },
   cabang:      [{ type: mongoose.Schema.Types.ObjectId, ref: 'Cabang' }],
+  // Pemberitahuan otomatis untuk orang tertentu saja (slip gaji). Tidak tampil di daftar kiriman Owner.
+  khusus:      [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   // Dari developer: peran yang menerima.
   peran:       [{ type: String, enum: ['owner', 'admin', 'karyawan'] }],
   // Terisi = ajakan memperbarui aplikasi; HP dengan versi di bawah ini melihat pita "Perbarui".

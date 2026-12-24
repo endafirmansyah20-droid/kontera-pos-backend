@@ -65,7 +65,7 @@ exports.kirim = aman(async (req, res) => {
     if (baru.versiApk && !/^\d{1,4}(\.\d{1,4}){1,2}$/.test(baru.versiApk)) return tolak(res, 'Versi ditulis seperti 1.2');
   }
 
-  const sehari = await Pengumuman.countDocuments({ pengirim: req.user._id, createdAt: { $gte: new Date(Date.now() - 86400000) } });
+  const sehari = await Pengumuman.countDocuments({ pengirim: req.user._id, 'khusus.0': { $exists: false }, createdAt: { $gte: new Date(Date.now() - 86400000) } });
   if (sehari >= MAKS_PER_HARI) return tolak(res, 'Pengumuman hari ini sudah terlalu banyak. Coba lagi besok.', 429);
 
   const data = await Pengumuman.create(baru);
@@ -76,7 +76,7 @@ exports.kirim = aman(async (req, res) => {
 
 exports.terkirim = aman(async (req, res) => {
   const owner = req.user.role === 'owner';
-  const daftar = await Pengumuman.find(owner ? { dari: 'owner', pengirim: req.user._id } : { dari: 'developer' })
+  const daftar = await Pengumuman.find(owner ? { dari: 'owner', pengirim: req.user._id, 'khusus.0': { $exists: false } } : { dari: 'developer' })
     .sort({ createdAt: -1 }).limit(50).lean();
   const cabang = owner ? await Cabang.find({ owner: req.user._id }).select('nama isActive').sort('nama').lean() : [];
   const users  = await User.find(owner

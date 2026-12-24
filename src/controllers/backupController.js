@@ -6,7 +6,8 @@ const fs = require('fs');
 const COLLECTIONS = [
   'transactions', 'products', 'saldos', 'mutasisaldos', 'customers', 'finances',
   'users', 'cabangs', 'settings', 'closingkas', 'pembelians',
-  'servicetransactions', 'servicefinances', 'pointlogs', 'stocklogs'
+  'servicetransactions', 'servicefinances', 'pointlogs', 'stocklogs',
+  'aturangajis', 'datagajis', 'slipgajis'
 ];
 
 exports.backupDatabase = async (req, res) => {

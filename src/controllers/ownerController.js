@@ -1968,6 +1968,7 @@ exports.getOwnerNotifications = async (req, res) => {
     const Absensi            = require('../models/Absensi');
     const { Finance }        = require('../models');
     const { cekHargaRugi }   = require('../utils/hargaRugi');
+    const { sejakMenipis }   = require('../utils/sejakMenipis');
 
     const owner = req.user;
     const now   = new Date();
@@ -2018,7 +2019,7 @@ exports.getOwnerNotifications = async (req, res) => {
         type: 'fisik',
         isActive: true,
         $expr: { $lte: ['$stock', { $ifNull: ['$minStock', 5] }] },
-      }).select('code name stock minStock cabang updatedAt').lean(),
+      }).select('code name stock minStock cabang createdAt').lean(),
 
       // (c) Void besar — 7 hari terakhir, total > threshold
       Transaction.find({
@@ -2084,7 +2085,7 @@ exports.getOwnerNotifications = async (req, res) => {
         type: 'fisik',
         isActive: true,
         stock: { $gt: 0 },
-      }).select('code name type stock purchasePrice sellPrice hargaGrosir stockBatches cabang').lean(),
+      }).select('code name type stock purchasePrice sellPrice hargaGrosir stockBatches cabang createdAt').lean(),
     ]);
 
     const items = [...pengumuman];
@@ -2112,7 +2113,8 @@ exports.getOwnerNotifications = async (req, res) => {
           productId: p._id, code: p.code, stock: p.stock,
           modal: rugi.modal, sellPrice: p.sellPrice, hargaGrosir: p.hargaGrosir,
         },
-        createdAt: now,
+        // Sejak stok mahal itu masuk. Jangan `now`: lonceng menganggapnya baru terus.
+        createdAt: rugi.tanggal || p.createdAt,
       });
     }
 
@@ -2120,6 +2122,10 @@ exports.getOwnerNotifications = async (req, res) => {
     for (const s of subs) {
       const hariTersisa = Math.ceil((new Date(s.expiredAt) - now) / 86400000);
       const cNama = cabangName(s.cabang);
+      // Waktu peringatan ini mulai berlaku (H-7, H-3, lalu hari habisnya), bukan tanggal
+      // habisnya: tanggal yang masih di depan membuat lonceng menyala terus.
+      const mulai = new Date(new Date(s.expiredAt).getTime()
+        - (hariTersisa <= 0 ? 0 : hariTersisa <= 3 ? 3 : 7) * 86400000);
       let severity = 'warning';
       let title = `Subscription "${cNama}" akan expired`;
       let message;
@@ -2140,14 +2146,14 @@ exports.getOwnerNotifications = async (req, res) => {
         title,
         message,
         meta: { cabangId: s.cabang, cabangNama: cNama, expiredAt: s.expiredAt, hariTersisa },
-        createdAt: s.expiredAt,
+        createdAt: mulai,
       });
     }
 
-    // (b) Low stock — "menipis" adalah kondisi real-time saat endpoint
-    // dipanggil, bukan event historis. Jangan pakai Product.updatedAt
-    // (kapan produk terakhir diedit) — pakai `now` supaya urutan &
-    // waktu relatif ("baru saja") mencerminkan evaluasi saat ini.
+    // (b) Low stock — waktunya sejak stok turun sampai batas minimum (atau sejak habis),
+    // supaya yang sudah dibaca tidak dianggap baru lagi. Jangan pakai `now` atau
+    // Product.updatedAt (kapan produk terakhir diedit).
+    const sejak = await sejakMenipis(lowStock);
     for (const p of lowStock) {
       items.push({
         id: `stock-${p._id}`,
@@ -2161,7 +2167,7 @@ exports.getOwnerNotifications = async (req, res) => {
           cabangId: p.cabang, cabangNama: cabangName(p.cabang),
           productId: p._id, code: p.code, stock: p.stock, minStock: p.minStock,
         },
-        createdAt: now,
+        createdAt: sejak.get(String(p._id)),
       });
     }
 

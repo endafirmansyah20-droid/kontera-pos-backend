@@ -4,15 +4,18 @@ const User           = require('../models/User');
 const PantauStok     = require('../models/PantauStok');
 const PerangkatNotif = require('../models/PerangkatNotif');
 const { LOKASI_KUNCI, bacaKunci, buatPengirim } = require('./kirimNotif');
+const { batasMin } = require('./sejakMenipis');
 
 const JEDA_MS = 5 * 60 * 1000;
 const MAKS_NAMA = 5;
 
-function susunPesan(cabang, nama) {
+// keadaan: 'habis' | 'menipis'
+function susunPesan(cabang, nama, keadaan) {
   const lain = nama.length - MAKS_NAMA;
   return {
-    judul: nama.length === 1 ? `Stok habis · ${cabang.nama}` : `${nama.length} barang habis · ${cabang.nama}`,
+    judul: nama.length === 1 ? `Stok ${keadaan} · ${cabang.nama}` : `${nama.length} barang ${keadaan} · ${cabang.nama}`,
     isi: nama.slice(0, MAKS_NAMA).join(', ') + (lain > 0 ? `, dan ${lain} lainnya` : ''),
+    // `jenis` sama untuk keduanya: APK 1.2 memakainya untuk membuka halaman Stok saat diketuk.
     data: { jenis: 'stok_habis', cabang: String(cabang._id) },
   };
 }
@@ -33,7 +36,7 @@ async function kirimKeOwner(ownerId, pesan, kirim) {
 
 async function periksaCabang(cabang, kirim) {
   const [produk, lama] = await Promise.all([
-    Product.find({ cabang: cabang._id, type: 'fisik', isActive: true }).select('name stock').lean(),
+    Product.find({ cabang: cabang._id, type: 'fisik', isActive: true }).select('name stock minStock').lean(),
     PantauStok.findOne({ cabang: cabang._id }).lean(),
   ]);
   const dulu = new Set((lama?.berstok || []).map(String));
@@ -42,12 +45,22 @@ async function periksaCabang(cabang, kirim) {
   const baruHabis = produk.filter(p => p.stock <= 0 && dulu.has(String(p._id)));
   const berstok   = produk.filter(p => p.stock > 0).map(p => String(p._id));
 
-  if (baruHabis.length && !(await kirimKeOwner(cabang.owner, susunPesan(cabang, baruHabis.map(p => p.name)), kirim))) {
+  // Yang langsung habis cukup dikabari sebagai habis, tidak dua kali.
+  const duluAman    = new Set((lama?.aman || []).map(String));
+  const baruMenipis = produk.filter(p => p.stock > 0 && p.stock <= batasMin(p) && duluAman.has(String(p._id)));
+  const aman        = produk.filter(p => p.stock > 0 && p.stock > batasMin(p)).map(p => String(p._id));
+
+  if (baruHabis.length && !(await kirimKeOwner(cabang.owner, susunPesan(cabang, baruHabis.map(p => p.name), 'habis'), kirim))) {
     berstok.push(...baruHabis.map(p => String(p._id)));
   }
-  const berubah = !lama || berstok.length !== dulu.size || berstok.some(id => !dulu.has(id));
-  if (berubah) await PantauStok.updateOne({ cabang: cabang._id }, { $set: { berstok } }, { upsert: true });
-  return baruHabis.length;
+  if (baruMenipis.length && !(await kirimKeOwner(cabang.owner, susunPesan(cabang, baruMenipis.map(p => `${p.name} (sisa ${p.stock})`), 'menipis'), kirim))) {
+    aman.push(...baruMenipis.map(p => String(p._id)));
+  }
+  const beda = (baru, set) => baru.length !== set.size || baru.some(id => !set.has(id));
+  if (!lama?.aman || beda(berstok, dulu) || beda(aman, duluAman)) {
+    await PantauStok.updateOne({ cabang: cabang._id }, { $set: { berstok, aman } }, { upsert: true });
+  }
+  return baruHabis.length + baruMenipis.length;
 }
 
 async function periksaStokHabis(kirim) {

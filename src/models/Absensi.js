@@ -33,11 +33,13 @@ const absensiSchema = new mongoose.Schema({
     waktu:   { type: Date },
     lokasi:  { type: lokasiSchema },
     fotoUrl: { type: String, default: '' },
+    wajah:   { type: String, enum: ['terlihat', 'belum'] }, // 'belum' = foto tidak lewat pemeriksa wajah
   },
   checkOut: {
     waktu:   { type: Date },
     lokasi:  { type: lokasiSchema },
     fotoUrl: { type: String, default: '' },
+    wajah:   { type: String, enum: ['terlihat', 'belum'] }, // 'belum' = foto tidak lewat pemeriksa wajah
   },
 
   // Hanya relevan untuk status !== 'hadir'

@@ -7,7 +7,7 @@ const { publicUrl, removeByPublicUrl } = require('../utils/uploader');
 // ── Konstanta ─────────────────────────────────────────────────────
 // Radius toleransi jarak check-in dari koordinat cabang (meter).
 // Kalau cabang.lokasi belum di-set (nullable), validasi skip.
-const MAX_JARAK_METER = 100;
+const MAX_JARAK_METER = 50; // bawaan, bisa diatur Owner per cabang (Cabang.radiusAbsen)
 
 // ── Helper: normalize tanggal ke 00:00 WIB (UTC+7) ────────────────
 // Query per-tanggal harus konsisten timezone supaya unique index
@@ -30,6 +30,26 @@ function haversineMeter(lat1, lng1, lat2, lng2) {
             Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
             Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+const radiusCabang = (cabang) => cabang?.radiusAbsen || MAX_JARAK_METER;
+const tulisJarak = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(m)} meter`);
+
+// null = boleh absen. Cabang yang lokasinya belum disimpan tidak diperiksa.
+function terlaluJauh(cabang, lokasi) {
+  if (!Number.isFinite(cabang.lokasi?.lat) || !Number.isFinite(cabang.lokasi?.lng)) return null;
+  const jarak = haversineMeter(cabang.lokasi.lat, cabang.lokasi.lng, lokasi.lat, lokasi.lng);
+  const maksimal = radiusCabang(cabang);
+  if (jarak <= maksimal) return null;
+  // GPS meleset lebih besar dari kelebihan jaraknya: orangnya mungkin memang di toko.
+  const gpsLemah = lokasi.akurasi > 30 && jarak - lokasi.akurasi <= maksimal;
+  return {
+    success: false,
+    message: gpsLemah
+      ? `Sinyal GPS lemah, Anda terbaca ${tulisJarak(jarak)} dari toko. Coba lagi di dekat pintu atau di luar toko.`
+      : `Anda ${tulisJarak(jarak)} dari toko, maksimal ${maksimal} meter. Absen harus di toko.`,
+    meta: { jarak: Math.round(jarak), maxJarak: maksimal },
+  };
 }
 
 // ── Helper: parse & validasi lokasi dari body ─────────────────────
@@ -57,6 +77,9 @@ function cleanupUploadedFile(req) {
 // ══════════════════════════════════════════════════════════════════
 
 // ── POST /api/absensi/checkin ─────────────────────────────────────
+// Pemeriksaannya di HP. Versi aplikasi lama tidak mengirim tandanya, jadi dianggap belum diperiksa.
+const tandaWajah = (body) => (body.wajah === 'terlihat' ? 'terlihat' : 'belum');
+
 exports.checkIn = async (req, res) => {
   try {
     if (!req.file) {
@@ -76,17 +99,10 @@ exports.checkIn = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Cabang tidak ditemukan' });
     }
 
-    // Validasi jarak — hanya kalau cabang sudah punya koordinat tersimpan
-    if (Number.isFinite(cabang.lokasi?.lat) && Number.isFinite(cabang.lokasi?.lng)) {
-      const jarak = haversineMeter(cabang.lokasi.lat, cabang.lokasi.lng, lokasi.lat, lokasi.lng);
-      if (jarak > MAX_JARAK_METER) {
-        cleanupUploadedFile(req);
-        return res.status(400).json({
-          success: false,
-          message: `Lokasi terlalu jauh dari cabang (${Math.round(jarak)} m, maksimal ${MAX_JARAK_METER} m). Pastikan Anda berada di lokasi cabang.`,
-          meta: { jarak: Math.round(jarak), maxJarak: MAX_JARAK_METER },
-        });
-      }
+    const jauh = terlaluJauh(cabang, lokasi);
+    if (jauh) {
+      cleanupUploadedFile(req);
+      return res.status(400).json(jauh);
     }
 
     const tanggal = normalizeTanggalWIB();
@@ -115,7 +131,7 @@ exports.checkIn = async (req, res) => {
       cabang: cabangId,
       tanggal,
       status: 'hadir',
-      checkIn: { waktu: now, lokasi, fotoUrl },
+      checkIn: { waktu: now, lokasi, fotoUrl, wajah: tandaWajah(req.body) },
     });
 
     res.status(201).json({ success: true, message: 'Check-in berhasil', data: doc });
@@ -150,17 +166,10 @@ exports.checkOut = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Cabang tidak ditemukan' });
     }
 
-    // Validasi jarak juga untuk checkout — konsistensi
-    if (Number.isFinite(cabang.lokasi?.lat) && Number.isFinite(cabang.lokasi?.lng)) {
-      const jarak = haversineMeter(cabang.lokasi.lat, cabang.lokasi.lng, lokasi.lat, lokasi.lng);
-      if (jarak > MAX_JARAK_METER) {
-        cleanupUploadedFile(req);
-        return res.status(400).json({
-          success: false,
-          message: `Lokasi terlalu jauh dari cabang (${Math.round(jarak)} m, maksimal ${MAX_JARAK_METER} m).`,
-          meta: { jarak: Math.round(jarak), maxJarak: MAX_JARAK_METER },
-        });
-      }
+    const jauh = terlaluJauh(cabang, lokasi);
+    if (jauh) {
+      cleanupUploadedFile(req);
+      return res.status(400).json(jauh);
     }
 
     const tanggal = normalizeTanggalWIB();
@@ -180,7 +189,7 @@ exports.checkOut = async (req, res) => {
       return res.status(409).json({ success: false, message: 'Anda sudah check-out hari ini' });
     }
 
-    doc.checkOut = { waktu: now, lokasi, fotoUrl: publicUrl('absensi', req.file.filename) };
+    doc.checkOut = { waktu: now, lokasi, fotoUrl: publicUrl('absensi', req.file.filename), wajah: tandaWajah(req.body) };
     await doc.save();
 
     res.json({ success: true, message: 'Check-out berhasil', data: doc });
@@ -275,13 +284,13 @@ exports.getHariIni = async (req, res) => {
 
     // Info radius supaya frontend bisa tampilkan indikator/lingkaran di map
     const cabang = await Cabang.findById(req.user.cabang?._id || req.user.cabang)
-      .select('nama kode lokasi').lean();
+      .select('nama kode lokasi radiusAbsen').lean();
 
     res.json({
       success: true,
       data: doc,
       cabang,
-      maxJarakMeter: MAX_JARAK_METER,
+      maxJarakMeter: radiusCabang(cabang),
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -897,11 +906,23 @@ exports.ownerSetCabangLokasi = async (req, res) => {
     const cabang = await Cabang.findOne({ _id: id, owner: req.user._id });
     if (!cabang) return res.status(403).json({ success: false, message: 'Cabang bukan milik Anda' });
 
-    // null untuk clear lokasi (matikan validasi jarak)
+    const { radius } = req.body;
+    if (radius !== undefined) {
+      if (!Number.isInteger(radius) || radius < 20 || radius > 1000) {
+        return res.status(400).json({ success: false, message: 'Jarak harus 20 sampai 1000 meter' });
+      }
+      cabang.radiusAbsen = radius;
+    }
+    const kirim = async (message) => {
+      await cabang.save();
+      res.json({ success: true, message, data: { _id: cabang._id, lokasi: cabang.lokasi, radiusAbsen: cabang.radiusAbsen } });
+    };
+    if (radius !== undefined && req.body.lat === undefined && req.body.lng === undefined) return await kirim('Jarak absen disimpan');
+
+    // null untuk menghapus lokasi (jarak tidak diperiksa lagi)
     if (req.body.lat === null && req.body.lng === null) {
       cabang.lokasi = { lat: null, lng: null };
-      await cabang.save();
-      return res.json({ success: true, message: 'Lokasi cabang dihapus', data: cabang });
+      return await kirim('Lokasi toko dihapus');
     }
 
     const lat = parseFloat(req.body.lat);
@@ -912,8 +933,7 @@ exports.ownerSetCabangLokasi = async (req, res) => {
     }
 
     cabang.lokasi = { lat, lng };
-    await cabang.save();
-    res.json({ success: true, message: 'Lokasi cabang berhasil disimpan', data: cabang });
+    await kirim('Lokasi toko disimpan');
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

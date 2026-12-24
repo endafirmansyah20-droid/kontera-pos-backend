@@ -171,7 +171,16 @@ exports.createClosing = async (req, res) => {
                 }
                 product.stockBatches = product.stockBatches.filter(b => b.remainingQty > 0);
               } else if (selisihStok > 0 && product.stockBatches?.length > 0) {
-                product.stockBatches[product.stockBatches.length - 1].remainingQty += selisihStok;
+                // Kelebihan masuk ke stok yang terjual lebih dulu (paling lama). Diisi sampai
+                // sebanyak jumlah belinya, lalu lanjut ke berikutnya, supaya sisa tidak melebihi pembelian.
+                const urut = [...product.stockBatches].sort((a, b) => new Date(a.receivedDate) - new Date(b.receivedDate));
+                let lebih = selisihStok;
+                for (const batch of urut) {
+                  const isi = Math.min(Math.max((batch.quantity || 0) - batch.remainingQty, 0), lebih);
+                  batch.remainingQty += isi;
+                  lebih -= isi;
+                }
+                urut[0].remainingQty += lebih; // semua sudah penuh: sisanya di yang paling lama
               }
 
               await product.save({ session });

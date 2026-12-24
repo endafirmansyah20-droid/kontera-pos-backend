@@ -142,6 +142,61 @@ exports.createServicePrice = async (req, res) => {
   }
 };
 
+// PUT /api/service-price/massal — simpan banyak harga untuk satu tipe HP sekaligus
+// body: { merek, tipeHP, items: [{ id?, jenisKerusakan, harga }] }, harga 0 = dihapus.
+// Hanya harga pertama yang diganti: keterangan dan harga lain di hargaList tetap.
+exports.simpanMassal = async (req, res) => {
+  const tolak = (message) => res.status(400).json({ success: false, message });
+  try {
+    const cabangId = await resolveCabangForCreate(req);
+    if (!cabangId) return tolak('Cabang wajib diisi');
+    const teks = (s) => (typeof s === 'string' ? s.trim() : '');
+    const merek = teks(req.body.merek), tipeHP = teks(req.body.tipeHP);
+    const items = req.body.items;
+    if (!Array.isArray(items) || !items.length || items.length > 200) return tolak('Tidak ada harga yang diubah');
+
+    const samakan = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const ada = await ServicePrice.find({ cabang: cabangId, isActive: true });
+    const ops = [];
+    const baruDipakai = new Set();
+    let disimpan = 0, dihapus = 0;
+
+    for (const it of items) {
+      const harga = Number(it?.harga);
+      if (!Number.isInteger(harga) || harga < 0 || harga > 1e9) return tolak('Harga tidak valid');
+      const jenis = teks(it.jenisKerusakan);
+      let doc;
+      if (it.id) {
+        doc = ada.find(d => String(d._id) === String(it.id));
+        if (!doc) return res.status(404).json({ success: false, message: 'Ada harga yang sudah dihapus. Muat ulang halaman ini.' });
+      } else {
+        // Tanpa id tapi ternyata sudah ada (diisi dari perangkat lain): perbarui, jangan dobel
+        doc = ada.find(d => samakan(d.tipeHP) === samakan(tipeHP) && samakan(d.jenisKerusakan) === samakan(jenis));
+      }
+
+      if (harga === 0) {
+        if (it.id) { ops.push({ updateOne: { filter: { _id: doc._id }, update: { $set: { isActive: false } } } }); dihapus += 1; }
+        continue;
+      }
+      if (doc) {
+        const lama = doc.toObject().hargaList || [];
+        const hargaList = [{ harga, keterangan: lama[0]?.keterangan || '' }, ...lama.slice(1)];
+        ops.push({ updateOne: { filter: { _id: doc._id }, update: { $set: { hargaList, harga, keterangan: hargaList[0].keterangan } } } });
+      } else {
+        if (!merek || !tipeHP || !jenis) return tolak('Merek, tipe HP, dan kerusakan wajib diisi');
+        if (baruDipakai.has(samakan(jenis))) return tolak('Kerusakan yang sama terisi dua kali');
+        baruDipakai.add(samakan(jenis));
+        ops.push({ insertOne: { document: { merek, tipeHP, jenisKerusakan: jenis, hargaList: [{ harga, keterangan: '' }], harga, keterangan: '', cabang: cabangId, isActive: true } } });
+      }
+      disimpan += 1;
+    }
+    if (ops.length) await ServicePrice.bulkWrite(ops);
+    res.json({ success: true, data: { disimpan, dihapus } });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+};
+
 // PUT /api/service-price/:id
 exports.updateServicePrice = async (req, res) => {
   try {

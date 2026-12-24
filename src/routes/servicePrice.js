@@ -7,8 +7,9 @@ router.use(cabangFilterWithOwner);
 
 router.get   ('/tipe', ctrl.getTipeHPList);
 router.get   ('/',    ctrl.getServicePrices);
-router.post  ('/',    ctrl.createServicePrice);
-router.put   ('/:id', ctrl.updateServicePrice);
+router.post  ('/',    adminAtauOwnerCabang, ctrl.createServicePrice);
+router.put   ('/massal', adminAtauOwnerCabang, ctrl.simpanMassal); // di atas /:id
+router.put   ('/:id', adminAtauOwnerCabang, ctrl.updateServicePrice);
 router.delete('/:id', adminAtauOwnerCabang, ctrl.deleteServicePrice);
 
 module.exports = router;

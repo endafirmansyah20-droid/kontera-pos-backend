@@ -8,6 +8,8 @@ async function resolveCabangForCreate(req) {
     return req.body.cabang || null;
   }
   if (req.user.role === 'owner') {
+    // ?cabang=<id> sudah dicek milik owner ini di cabangFilterWithOwner
+    if (req.query.cabang && req.user.cabang) return req.user.cabang._id;
     if (!req.body.cabang) {
       const err = new Error('Cabang diperlukan');
       err.status = 400;

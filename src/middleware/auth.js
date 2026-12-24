@@ -44,6 +44,11 @@ exports.ownerWajibCabang = (req, res, next) => {
   next();
 };
 
+// Sama, tapi untuk dipasang di seluruh router: membaca tetap bebas, mengubah data wajib pilih cabang.
+exports.ownerWajibCabangSaatMenulis = (req, res, next) => (
+  req.method === 'GET' ? next() : exports.ownerWajibCabang(req, res, next)
+);
+
 // Hanya untuk staff aktif di cabang (admin/karyawan). Dipakai fitur absensi:
 // owner/superadmin tidak ikut absen.
 exports.staffOnly = (req, res, next) => {

@@ -137,8 +137,13 @@ exports.createClosing = async (req, res) => {
           const processedItems = [];
 
           for (const item of produkItems) {
-            const product = await Product.findById(item.productId).session(session);
-            if (!product) continue;
+            const product = await Product.findOne({ _id: item.productId, ...cabangQ2 }).session(session);
+            if (!product) {
+              if (await Product.exists({ _id: item.productId }).session(session)) {
+                throw Object.assign(new Error('Ada produk yang bukan milik cabang ini. Muat ulang halaman lalu hitung lagi.'), { status: 400 });
+              }
+              continue;
+            }
 
             const stokSistemSekarang = product.stock;
             const selisihStok = item.stokFisik - stokSistemSekarang;
@@ -274,7 +279,7 @@ exports.createClosing = async (req, res) => {
 
         return res.status(201).json({ success: true, data: closingDoc });
       } catch (err) {
-        return res.status(500).json({ success: false, message: err.message });
+        return res.status(err.status || 500).json({ success: false, message: err.message });
       } finally {
         await session.endSession();
       }

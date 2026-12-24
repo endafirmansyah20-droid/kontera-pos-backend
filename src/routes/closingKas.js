@@ -1,9 +1,10 @@
 const router = require('express').Router();
 const ctrl = require('../controllers/closingKasController');
-const { protect, adminOnly, cabangFilterWithOwner } = require('../middleware/auth');
+const { protect, adminOnly, ownerWajibCabangSaatMenulis, cabangFilterWithOwner } = require('../middleware/auth');
 
 router.use(protect);
 router.use(cabangFilterWithOwner);
+router.use(ownerWajibCabangSaatMenulis);
 router.get('/summary', ctrl.getSummaryHariIni);
 router.get('/kas-summary', ctrl.getKasSummary);
 router.get('/kas-snapshot-arsip', ctrl.getKasSnapshotArsip);

@@ -1,7 +1,7 @@
 // routes/auth.js
 const router = require('express').Router();
 const ctrl = require('../controllers/authController');
-const { protect, adminOnly, ownerOnly, adminAtauOwnerCabang, cabangFilterWithOwner } = require('../middleware/auth');
+const { protect, adminOnly, ownerOnly, ownerStrict, adminAtauOwnerCabang, cabangFilterWithOwner } = require('../middleware/auth');
 const lupa = require('../controllers/lupaPasswordController');
 const { batasLogin, batasPermintaan } = require('../utils/batasLogin');
 
@@ -17,5 +17,7 @@ router.put('/users/:id', protect, adminOnly, ctrl.updateUser);
 router.delete('/users/:id', protect, adminOnly, ctrl.deleteUser);
 router.put('/users/:id/reset-password', protect, adminOnly, ctrl.resetPassword);
 router.put('/change-my-password', protect, ctrl.changeMyPassword);
+router.post('/ganti-email', protect, ownerStrict, batasPermintaan('ganti-email', 20), lupa.mintaGantiEmail);
+router.post('/ganti-email/simpan', protect, ownerStrict, batasPermintaan('ganti-email-simpan', 60), lupa.simpanGantiEmail);
 
 module.exports = router;

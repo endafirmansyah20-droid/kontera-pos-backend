@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 // supaya jawaban server sama dan orang luar tidak bisa menebak email siapa yang punya akun.
 const schema = new mongoose.Schema({
   email:        { type: String, required: true, unique: true },
+  emailBaru:    String,                        // hanya untuk ganti email; `email` di atas berisi ganti:<id user>
   user:         { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   kodeHash:     String,
   berlaku:      Date,                          // batas waktu kode

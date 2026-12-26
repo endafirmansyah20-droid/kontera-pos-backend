@@ -7,6 +7,8 @@ const { batasLogin, batasPermintaan } = require('../utils/batasLogin');
 
 router.post('/login', batasLogin('toko'), ctrl.login);
 router.post('/google', ctrl.googleLogin);
+router.post('/google/aplikasi', batasPermintaan('google-aplikasi', 60), ctrl.googleUntukAplikasi);
+router.post('/google/tukar', batasPermintaan('google-tukar', 60), ctrl.tukarKodeMasuk);
 router.post('/lupa-password', batasPermintaan('lupa', 20), lupa.mintaKode);
 router.post('/lupa-password/cek', batasPermintaan('lupa-cek', 60), lupa.cekKode);
 router.post('/lupa-password/baru', batasPermintaan('lupa-baru', 60), lupa.passwordBaru);

@@ -1,8 +1,10 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
 const Cabang = require('../models/Cabang');
+const KodeMasuk = require('../models/KodeMasuk');
 const { catatAktivitas } = require('../utils/aktivitas');
 const { untukUser } = require('../utils/fitur');
 
@@ -90,53 +92,75 @@ exports.login = async (req, res) => {
   }
 };
 
+// Memeriksa bukti login dari Google. Hasilnya { user } atau { status, message }.
+const periksaGoogle = async (credential) => {
+  if (!credential || typeof credential !== 'string') return { status: 400, message: 'Credential Google wajib diisi' };
+
+  let payload;
+  try {
+    const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: process.env.GOOGLE_CLIENT_ID });
+    payload = ticket.getPayload();
+  } catch (err) { /* ditolak di bawah */ }
+  if (!payload?.email) return { status: 401, message: 'Token Google tidak valid' };
+
+  const user = await User.findOne({ email: payload.email.toLowerCase() }).populate('cabang', CABANG_FIELDS);
+  if (!user) return { status: 404, message: 'Akun dengan email ini belum terdaftar. Silakan daftar dulu.' };
+  if (user.role !== 'owner') return { status: 401, message: 'Login Google hanya untuk Owner' };
+  if (!user.isActive) return { status: 401, message: 'Akun tidak aktif' };
+  return { user };
+};
+
+const berhasilMasuk = async (res, user) => {
+  user.lastLogin = new Date();
+  await user.save({ validateBeforeSave: false });
+  res.json({ success: true, token: signToken(user._id), user: await denganFitur(user) });
+};
+
 exports.googleLogin = async (req, res) => {
   try {
-    const { credential } = req.body;
-    if (!credential) {
-      return res.status(400).json({ success: false, message: 'Credential Google wajib diisi' });
-    }
-
-    let payload;
-    try {
-      const ticket = await googleClient.verifyIdToken({
-        idToken: credential,
-        audience: process.env.GOOGLE_CLIENT_ID,
-      });
-      payload = ticket.getPayload();
-    } catch (err) {
-      return res.status(401).json({ success: false, message: 'Token Google tidak valid' });
-    }
-
-    if (!payload?.email) {
-      return res.status(401).json({ success: false, message: 'Token Google tidak valid' });
-    }
-
-    const user = await User.findOne({ email: payload.email.toLowerCase() })
-      .populate('cabang', CABANG_FIELDS);
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: 'Akun dengan email ini belum terdaftar. Silakan daftar dulu.',
-      });
-    }
-
-    if (user.role !== 'owner') {
-      return res.status(401).json({ success: false, message: 'Login Google hanya untuk Owner' });
-    }
-
-    if (!user.isActive) {
-      return res.status(401).json({ success: false, message: 'Akun tidak aktif' });
-    }
-
-    user.lastLogin = new Date();
-    await user.save({ validateBeforeSave: false });
-
-    const token = signToken(user._id);
-    res.json({ success: true, token, user: await denganFitur(user) });
+    const { user, status, message } = await periksaGoogle(req.body.credential);
+    if (!user) return res.status(status).json({ success: false, message });
+    await berhasilMasuk(res, user);
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// ── Login Google dari APK ──
+// Google hanya menerima login dari kontera.id, jadi APK membuka halaman /masuk-google di browser HP.
+// Browser mendapat kode sekali pakai, APK menukarnya memakai rahasia yang tidak pernah keluar dari APK.
+const UMUR_KODE = 3 * 60 * 1000;
+const sha256 = (teks) => crypto.createHash('sha256').update(teks).digest('hex');
+const HEX64 = /^[0-9a-f]{64}$/;
+
+exports.googleUntukAplikasi = async (req, res) => {
+  try {
+    const { credential, tantangan } = req.body;
+    if (typeof tantangan !== 'string' || !HEX64.test(tantangan))
+      return res.status(400).json({ success: false, message: 'Buka halaman ini dari aplikasi KonterA' });
+    const { user, status, message } = await periksaGoogle(credential);
+    // 401 membuat halaman web pindah sendiri ke /login, jadi di sini dipakai 403.
+    if (!user) return res.status(status === 401 ? 403 : status).json({ success: false, message });
+
+    const kode = crypto.randomBytes(32).toString('hex');
+    await KodeMasuk.create({ kodeHash: sha256(kode), tantangan, user: user._id, berlaku: new Date(Date.now() + UMUR_KODE) });
+    res.json({ success: true, kode, nama: user.name });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Gagal memproses. Coba lagi.' });
+  }
+};
+
+exports.tukarKodeMasuk = async (req, res) => {
+  try {
+    const { kode, rahasia } = req.body;
+    const sah = [kode, rahasia].every(t => typeof t === 'string' && HEX64.test(t));
+    const data = sah && await KodeMasuk.findOneAndDelete(
+      { kodeHash: sha256(kode), tantangan: sha256(rahasia), berlaku: { $gt: new Date() } });
+    const user = data && await User.findOne({ _id: data.user, role: 'owner', isActive: true }).populate('cabang', CABANG_FIELDS);
+    if (!user) return res.status(410).json({ success: false, message: 'Waktu login Google habis. Coba lagi.' });
+    await berhasilMasuk(res, user);
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Gagal memproses. Coba lagi.' });
   }
 };
 

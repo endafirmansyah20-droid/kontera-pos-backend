@@ -146,6 +146,7 @@ exports.update = async (req, res) => {
     if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
 
     delete req.body.cabang; // servis tidak boleh dipindah ke cabang lain
+    delete req.body.poinMember; // hanya diisi server
 
     // Jika status berubah jadi 'diambil' dan belum dibayar → otomatis lunas
     const { status, isPaid } = req.body;
@@ -180,12 +181,14 @@ exports.update = async (req, res) => {
       try {
         const settings   = await Settings.findOne({ cabang: doc.cabang });
         const pointPer   = settings?.pointSettings?.pointPerRupiah || 50;
-        const earnPoints = Math.floor(doc.totalCost / pointPer);
+        const earnPoints = req.fitur.poin ? Math.floor(doc.totalCost / pointPer) : 0;
         if (earnPoints > 0) {
           await Customer.findByIdAndUpdate(doc.customerId, {
             $inc: { points: earnPoints, totalPoints: earnPoints }
           });
         }
+        // Dicatat supaya yang ditarik kembali nanti sama dengan yang diberikan
+        await ServiceTransaction.updateOne({ _id: doc._id }, { $set: { poinMember: earnPoints } });
       } catch(e) { console.error('Gagal beri poin service:', e.message); }
     }
 
@@ -227,7 +230,7 @@ exports.update = async (req, res) => {
         try {
           const settings   = await Settings.findOne({ cabang: doc.cabang });
           const pointPer   = settings?.pointSettings?.pointPerRupiah || 50;
-          const earnPoints = Math.floor(prevTotalCost / pointPer);
+          const earnPoints = doc.poinMember ?? Math.floor(prevTotalCost / pointPer);
           if (earnPoints > 0) {
             await Customer.findByIdAndUpdate(prevCustomerId, {
               $inc: { points: -earnPoints, totalPoints: -earnPoints }
@@ -256,7 +259,7 @@ exports.voidService = async (req, res) => {
         try {
           const settings   = await Settings.findOne({ cabang: doc.cabang }).session(session);
           const pointPer   = settings?.pointSettings?.pointPerRupiah || 50;
-          const earnPoints = Math.floor(doc.totalCost / pointPer);
+          const earnPoints = doc.poinMember ?? Math.floor(doc.totalCost / pointPer);
           if (earnPoints > 0) {
             await Customer.findByIdAndUpdate(doc.customerId, {
               $inc: { points: -earnPoints, totalPoints: -earnPoints }

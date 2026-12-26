@@ -4,6 +4,7 @@ const Product     = require('../models/Product');
 const { Customer, Finance, Settings, StockLog } = require('../models/index');
 const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
 const { nilaiStokProduk } = require('../utils/nilaiStok');
+const { tolak, PESAN_FITUR } = require('../utils/fitur');
 
 // GET chart data dengan pilihan range 7 hari atau 30 hari
 exports.getChartData = async (req, res) => {
@@ -212,6 +213,8 @@ exports.getFinance = async (req, res) => {
 
 exports.createFinance = async (req, res) => {
   try {
+    // Utang toko ke supplier dan piutang lain tetap boleh; yang ditutup hanya utang baru pelanggan.
+    if (req.body.type === 'piutang' && req.body.category === 'Hutang Pelanggan' && !req.fitur.hutang) return tolak(res, PESAN_FITUR.hutang);
     const cabangId = req.user.role === 'superadmin' ? null : (req.user.cabang?._id || req.user.cabang || null);
     const record = await Finance.create({ ...req.body, createdBy: req.user._id, cabang: cabangId });
 

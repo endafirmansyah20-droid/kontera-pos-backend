@@ -5,10 +5,13 @@ const mongoose = require('mongoose');
 const Cabang = require('../models/Cabang');
 const { Finance } = require('../models/index');
 
+const { muatFitur, saringAngka } = require('../utils/fitur');
+
 router.use(protect);
 router.get('/all-cabang', superAdminOnly, getFinanceAllCabang);
 
 router.use(cabangFilterWithOwner);
+router.use(muatFitur, saringAngka);
 
 // Admin ATAU owner boleh edit/delete
 const adminOrOwner = (req, res, next) => {

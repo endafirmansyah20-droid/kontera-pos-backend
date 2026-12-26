@@ -30,6 +30,7 @@ exports.getProducts = async (req, res) => {
 // Produk yang modalnya lebih tinggi dari harga ecer / grosir (peringatan untuk admin)
 exports.getHargaRugi = async (req, res) => {
   try {
+    if (!req.izin.modal) return res.json({ success: true, data: [], count: 0 });
     const { cekHargaRugi } = require('../utils/hargaRugi');
     const products = await Product.find({
       ...(req.cabangFilter || {}), type: 'fisik', isActive: true, stock: { $gt: 0 },

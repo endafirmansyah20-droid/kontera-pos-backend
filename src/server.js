@@ -87,6 +87,7 @@ app.use('/api/gaji', require('./routes/gaji'));
 app.use('/api/kritik-saran', require('./routes/kritikSaran'));
 app.use('/api/pengumuman', require('./routes/pengumuman'));
 app.use('/api/superadmin', require('./routes/superadmin'));
+app.use('/api/fitur', require('./routes/fitur'));
 
 // Error handling
 app.use((err, req, res, next) => {

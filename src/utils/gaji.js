@@ -31,9 +31,11 @@ const bagiMinus = (total, orang) => (orang > 0 ? Math.floor(total / orang / 100)
 /**
  * rekap: { hadir, izin, sakit, cuti, menitLembur, cutiSebelumnya }
  * minus: { total, orang, ikut }
+ * tanpaAbsen: absen dimatikan di bulan itu; dianggap masuk penuh kecuali yang diketik Owner
+ *   di koreksi.hariTidakMasuk dan koreksi.menitLembur.
  * selesai: bulan sudah berakhir. Selama belum, hari yang belum dijalani tidak dianggap tidak masuk.
  */
-function hitungSlip({ aturan, data, rekap, minus, koreksi = {}, bulan, selesai }) {
+function hitungSlip({ aturan, data, rekap, minus, koreksi = {}, bulan, selesai, tanpaAbsen = false }) {
   const hariBulan = jumlahHari(bulan);
   const hariWajibPenuh = Math.max(1, hariBulan - aturan.liburSebulan);
 
@@ -44,10 +46,13 @@ function hitungSlip({ aturan, data, rekap, minus, koreksi = {}, bulan, selesai }
   const sebagian = hariAktif < hariBulan;
   const hariWajib = sebagian ? bulat(hariAktif * hariWajibPenuh / hariBulan) : hariWajibPenuh;
 
+  const libur = tanpaAbsen ? Math.min(hariWajib, koreksi.hariTidakMasuk || 0) : 0;
+  if (tanpaAbsen) rekap = { hadir: hariWajib - libur, izin: 0, sakit: 0, cuti: 0, menitLembur: koreksi.menitLembur || 0, cutiSebelumnya: rekap.cutiSebelumnya };
+
   const sisaCuti = aturan.cuti.aktif ? Math.max(0, aturan.cuti.jatah - (rekap.cutiSebelumnya || 0)) : 0;
   const cutiDibayar = Math.min(rekap.cuti, sisaCuti);
   const tercatat = rekap.izin + rekap.sakit + rekap.cuti - cutiDibayar;
-  const tidakMasuk = selesai ? Math.max(0, hariWajib - rekap.hadir - cutiDibayar) : tercatat;
+  const tidakMasuk = tanpaAbsen ? libur : selesai ? Math.max(0, hariWajib - rekap.hadir - cutiDibayar) : tercatat;
 
   const pokok = sebagian ? bulat(data.gajiPokok * hariWajib / hariWajibPenuh) : data.gajiPokok;
   // Potongan tidak pernah melebihi gaji pokoknya (mis. sama sekali tidak masuk).

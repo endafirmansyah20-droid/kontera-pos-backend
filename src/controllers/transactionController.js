@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { tolak, PESAN_FITUR, PESAN_IZIN, hariWIB } = require('../utils/fitur');
 const Transaction = require('../models/Transaction');
 const { earnPointsAfterTransaction } = require('./pointController');
 const Product = require('../models/Product');
@@ -60,11 +61,23 @@ const ulangiJikaInvoiceBentrok = (err) => {
   throw err;
 };
 
+// Izin batal/edit dari Owner. Karyawan yang diizinkan pun hanya untuk transaksi hari ini (WIB).
+// Mengembalikan pesan penolakan, atau null kalau boleh.
+const cekIzinUbah = (req, izin, transactionDate) => {
+  if (!req.izin[izin]) return PESAN_IZIN[izin];
+  if (req.user.role === 'karyawan' && hariWIB(transactionDate) !== hariWIB(Date.now())) {
+    return `Karyawan hanya bisa ${izin === 'batal' ? 'membatalkan' : 'mengubah'} transaksi hari ini`;
+  }
+  return null;
+};
+
 exports.createTransaction = async (req, res) => {
   const { items, customerName, customerPhone, customerId, paymentMethod, amountPaid, discount, notes, type, isGrosir } = req.body;
   if (req.user.role === 'owner' && req.user.cabang?.isActive === false) {
     return res.status(400).json({ success: false, message: 'Cabang ini nonaktif, tidak bisa dipakai transaksi' });
   }
+  if (paymentMethod === 'hutang' && !req.fitur.hutang) return tolak(res, PESAN_FITUR.hutang);
+  if (isGrosir === true && !req.fitur.grosir) return tolak(res, PESAN_FITUR.grosir);
   const session = await mongoose.startSession();
   let transaction;
   let earnedPoints = 0;
@@ -311,7 +324,7 @@ exports.getTransactions = async (req, res) => {
     const { startDate, endDate, paymentMethod, type, search, page = 1, limit = 20, profitMinus, year, month } = req.query;
     let query = { isVoid: false, ...(req.cabangFilter || {}) };
     // FIXED: Filter transaksi profit minus (anomali)
-    if (profitMinus === 'true') query.totalProfit = { $lt: 0 };
+    if (profitMinus === 'true' && req.izin.laba) query.totalProfit = { $lt: 0 };
 
     // Filter periode: year/month lebih spesifik, jadi kalau dikirim
     // mereka menang atas startDate/endDate. Kalau bukan angka valid, diabaikan.
@@ -358,6 +371,7 @@ exports.getTransactions = async (req, res) => {
 // GET jumlah transaksi anomali hari ini (untuk widget dashboard)
 exports.getAnomalyCount = async (req, res) => {
   try {
+    if (!req.izin.laba) return res.json({ success: true, count: 0, data: [] });
     const start = new Date(); start.setHours(0,0,0,0);
     const end   = new Date(); end.setHours(23,59,59,999);
     const query = {
@@ -385,21 +399,14 @@ exports.getTransaction = async (req, res) => {
 exports.voidTransaction = async (req, res) => {
   const { voidReason } = req.body;
 
-  // ── Validasi role karyawan: hanya boleh void transaksi hari ini (di luar transaction) ──
-  const isPrivileged = ['superadmin', 'owner', 'admin'].includes(req.user.role);
-  if (!isPrivileged) {
+  // ── Izin membatalkan (di luar transaction) ──
+  if (!req.izin.batal || req.user.role === 'karyawan') {
     try {
       const txCheck = await Transaction.findOne({ _id: req.params.id, isVoid: false, ...(req.cabangFilter || {}) });
       if (!txCheck) return res.status(400).json({ success: false, message: 'Transaksi tidak ditemukan atau sudah dibatalkan' });
 
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const txDate = new Date(txCheck.transactionDate);
-      txDate.setHours(0, 0, 0, 0);
-
-      if (txDate < today) {
-        return res.status(403).json({ success: false, message: 'Karyawan hanya bisa membatalkan transaksi hari ini' });
-      }
+      const alasan = cekIzinUbah(req, 'batal', txCheck.transactionDate);
+      if (alasan) return tolak(res, alasan);
     } catch (err) {
       return res.status(500).json({ success: false, message: err.message });
     }
@@ -684,6 +691,9 @@ exports.editItemTransaksi = async (req, res) => {
 
     const transaction = await Transaction.findOne({ _id: transactionId, ...(req.cabangFilter || {}) });
     if (!transaction) return res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan' });
+
+    const alasan = cekIzinUbah(req, 'edit', transaction.transactionDate);
+    if (alasan) return tolak(res, alasan);
 
     const itemIndex = transaction.items.findIndex(i => i._id.toString() === itemId);
     if (itemIndex === -1) return res.status(404).json({ success: false, message: 'Item tidak ditemukan' });

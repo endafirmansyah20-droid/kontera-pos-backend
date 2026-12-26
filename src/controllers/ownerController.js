@@ -2064,6 +2064,10 @@ exports.getOwnerNotifications = async (req, res) => {
 
     const items = [...pengumuman];
 
+    // Pengajuan absen dari cabang yang absennya sudah dimatikan tidak perlu diingatkan lagi.
+    const { fiturCabang } = await require('../utils/fitur').untukUser(owner);
+    const absenMati = (a) => fiturCabang?.[String(a.cabang)]?.fitur.absen === false;
+
     // (i) Harga rugi — kondisi real-time seperti stok menipis: tetap muncul
     // sampai harga jual/grosir dinaikkan atau stok mahalnya habis. Ditaruh
     // sebelum stok menipis supaya tidak tenggelam di 5 teratas lonceng.
@@ -2225,6 +2229,7 @@ exports.getOwnerNotifications = async (req, res) => {
 
     // (g) Pengajuan izin/sakit/cuti menunggu approval
     for (const p of pengajuanIzin) {
+      if (absenMati(p)) continue;
       const userNama = p.user?.name || 'Karyawan';
       const tglStr = new Date(p.tanggal).toLocaleDateString('id-ID', {
         day: '2-digit', month: 'short', year: 'numeric',
@@ -2249,6 +2254,7 @@ exports.getOwnerNotifications = async (req, res) => {
       hour: '2-digit', minute: '2-digit', hour12: false,
     });
     for (const a of pengajuanLembur) {
+      if (absenMati(a)) continue;
       const userNama = a.user?.name || 'Karyawan';
       const tglStr = new Date(a.tanggal).toLocaleDateString('id-ID', {
         day: '2-digit', month: 'short', year: 'numeric',

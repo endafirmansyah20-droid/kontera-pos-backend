@@ -1,5 +1,6 @@
 const { Customer, Settings } = require('../models/index');
 const PointLog = require('../models/PointLog');
+const { bacaCabang } = require('../utils/fitur');
 
 // ─── Helper: hitung poin dari nominal belanja ─────────────────
 async function calcEarnPoints(totalBelanja, cabangFilter = {}) {
@@ -94,7 +95,7 @@ exports.earnPointsAfterTransaction = async (customerId, transactionId, items, us
     const settings = cabangFilter?.cabang
       ? await Settings.findOne({ cabang: cabangFilter.cabang })
       : null;
-    if (settings?.pointSettings?.enabled === false) return 0;
+    if (!(await bacaCabang(customer.cabang)).fitur.poin) return 0;
     const perRupiah = settings?.pointSettings?.pointPerRupiah || 50;
 
     let totalPoints = 0;

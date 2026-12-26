@@ -7,6 +7,7 @@ const Saldo = require('../models/Saldo');
 const { ubahSaldo } = require('../utils/saldo');
 const mongoose = require('mongoose');
 const Product = require('../models/Product');
+const { tolak, PESAN_FITUR, hariWIB } = require('../utils/fitur');
 
 // Helper: get atau buat KasSummary per cabang
 const getKasSummary = async (cabangId = null) => {
@@ -19,7 +20,8 @@ const getKasSummary = async (cabangId = null) => {
 // Auto tutup buku bulanan: jika sudah ganti bulan (WIB) sejak reset terakhir,
 // simpan snapshot Cash Plus/Minus untuk bulan reset terakhir, lalu reset ke 0.
 // Bulan-bulan yang terlewat di antaranya tidak dibuat (angkanya tidak bisa diketahui).
-const autoSnapshotIfNewMonth = async (cabangId = null) => {
+// tahanPlus: Closing Produk mati, jadi uang plus yang belum disetor dibawa ke bulan baru.
+const autoSnapshotIfNewMonth = async (cabangId = null, tahanPlus = false) => {
   const ks = await getKasSummary(cabangId);
   const nowWIB = new Date(Date.now() + 7 * 60 * 60 * 1000);
   const bulanSekarang = nowWIB.getUTCMonth();
@@ -49,7 +51,7 @@ const autoSnapshotIfNewMonth = async (cabangId = null) => {
       });
     }
     ks.totalCashMinus = 0;
-    ks.totalCashPlus = 0;
+    if (!tahanPlus) ks.totalCashPlus = 0;
     ks.lastResetCashMinus = new Date();
     await ks.save();
     return true;
@@ -110,6 +112,7 @@ exports.createClosing = async (req, res) => {
 
     // ── CLOSING PRODUK ────────────────────────────────────
     if (type === 'produk') {
+      if (!req.fitur.produk) return tolak(res, PESAN_FITUR.produk);
       const { produkItems, catatan, shift, uangPlusSetor, cashPlusUsed } = req.body;
       const cashPlusUsedAmount = parseFloat(cashPlusUsed) || 0;
       const uangPlusSetorAmount = parseFloat(uangPlusSetor) || 0;
@@ -287,10 +290,25 @@ exports.createClosing = async (req, res) => {
 
     // ── CLOSING CASH ──────────────────────────────────────
     const {
-      tanggal, shift, uangFisik, totalFisik, saldoSistem,
+      tanggal, uangFisik, totalFisik, saldoSistem,
       totalPemasukanCash, totalPengeluaranCash, totalTransaksiCash,
       jumlahTransaksi, catatan, catatanSelisih, totalQris, totalTransfer
     } = req.body;
+
+    const shift = req.fitur.shift ? req.body.shift : 'full';
+
+    // Closing per shift mati = sekali sehari. Hanya Owner yang boleh closing ulang untuk membetulkan.
+    if (!req.fitur.shift && req.user.role !== 'owner') {
+      const mulai = new Date(`${hariWIB(tanggal || Date.now())}T00:00:00+07:00`);
+      const sudah = await ClosingKas.findOne({
+        cabang: req.user.cabang?._id || req.user.cabang || null, type: 'cash',
+        tanggal: { $gte: mulai, $lt: new Date(mulai.getTime() + 864e5) },
+      }).sort('-createdAt').select('createdByName createdAt').lean();
+      if (sudah) {
+        const jam = new Date(sudah.createdAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
+        return res.status(409).json({ success: false, message: `Sudah closing oleh ${sudah.createdByName || 'pengguna lain'} jam ${jam}. Kalau salah hitung, minta Owner closing ulang.` });
+      }
+    }
 
     const selisih = totalFisik - saldoSistem;
     const statusSelisih = selisih === 0 ? 'sesuai' : selisih > 0 ? 'lebih' : 'kurang';
@@ -324,12 +342,23 @@ exports.createClosing = async (req, res) => {
         createdBy: req.user._id,
       });
     }
-    // Jika lebih → kas sistem tetap, tidak ada update saldo
+    // Lebih → kas sistem tetap dan selisihnya dipisah sebagai uang plus, kecuali Owner
+    // mematikan pemisahan: uangnya langsung menambah kas.
+    const plusMasukKas = cashPlus > 0 && !req.fitur.plus && !!kasTunai;
+    if (plusMasukKas) {
+      await ubahSaldo(kasTunai._id, {
+        delta: cashPlus,
+        type: 'masuk',
+        amount: cashPlus,
+        keterangan: `Closing Cash ${shift} — Kelebihan kas Rp ${cashPlus.toLocaleString('id-ID')} masuk kas`,
+        createdBy: req.user._id,
+      });
+    }
 
     // Update kumulatif Cash Plus & Minus
     const cabangIdForKs = req.user.cabang?._id || req.user.cabang || null;
     const ks = await getKasSummary(cabangIdForKs);
-    ks.totalCashPlus  += cashPlus;
+    if (!plusMasukKas) ks.totalCashPlus += cashPlus;
     ks.totalCashMinus += cashMinus;
     await ks.save();
 
@@ -339,7 +368,7 @@ exports.createClosing = async (req, res) => {
       totalTransaksiCash, jumlahTransaksi,
       totalQris: totalQris || 0, totalTransfer: totalTransfer || 0,
       uangFisik, totalFisik, selisih, statusSelisih,
-      cashPlus, cashMinus, netCash,
+      cashPlus, cashMinus, netCash, plusMasukKas,
       catatan, catatanSelisih,
       saldoKasSebelum, saldoKasSetelah: totalFisik,
       createdBy: req.user._id, createdByName: req.user.name, cabang: req.user.cabang?._id || req.user.cabang || null,
@@ -347,6 +376,36 @@ exports.createClosing = async (req, res) => {
 
     res.status(201).json({ success: true, data: closing });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+};
+
+// POST setor uang plus ke Kas Tunai tanpa Closing Produk. Hanya saat Closing Produk mati:
+// selama menyala, uang plus dipakai menutup stok minus.
+exports.setorUangPlus = async (req, res) => {
+  if (req.fitur.produk) return tolak(res, 'Uang plus disetor saat Closing Produk');
+  const jumlah = Number(req.body.jumlah);
+  if (!Number.isInteger(jumlah) || jumlah <= 0) return res.status(400).json({ success: false, message: 'Jumlah setor tidak valid' });
+  const cabang = req.user.cabang?._id || req.user.cabang || null;
+  const session = await mongoose.startSession();
+  try {
+    let ks;
+    await session.withTransaction(async () => {
+      ks = await KasSummary.findOneAndUpdate(
+        { cabang, totalCashPlus: { $gte: jumlah } },
+        { $inc: { totalCashPlus: -jumlah }, $set: { lastResetCashPlus: new Date(), lastResetBy: req.user._id } },
+        { new: true, session });
+      if (!ks) throw Object.assign(new Error('Uang plus yang tersimpan tidak sebanyak itu. Muat ulang halaman ini.'), { status: 409 });
+      const kas = await Saldo.findOne({ akunId: { $in: ['tunai', `tunai-${(req.user.cabang?.kode || '').toLowerCase()}`] }, ...(req.cabangFilter || {}) }).session(session);
+      if (!kas) throw Object.assign(new Error('Akun Kas Tunai tidak ditemukan'), { status: 404 });
+      await ubahSaldo(kas._id, {
+        delta: jumlah, type: 'masuk', amount: jumlah, keterangan: 'Setor Uang Plus ke Kas Tunai', createdBy: req.user._id,
+      }, session);
+    });
+    res.json({ success: true, data: ks });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  } finally {
+    await session.endSession();
+  }
 };
 
 // ── Helper bulan berbasis WIB (UTC+7) ─────────────────────
@@ -452,7 +511,7 @@ exports.getDetail = async (req, res) => {
 exports.getKasSummary = async (req, res) => {
   try {
     const cabangIdForKs = req.user.cabang?._id || req.user.cabang || null;
-    await autoSnapshotIfNewMonth(cabangIdForKs);
+    await autoSnapshotIfNewMonth(cabangIdForKs, !req.fitur.produk);
     const ks = await getKasSummary(cabangIdForKs);
     res.json({ success: true, data: ks });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }

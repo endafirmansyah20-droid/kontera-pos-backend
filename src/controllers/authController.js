@@ -4,6 +4,7 @@ const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
 const Cabang = require('../models/Cabang');
 const { catatAktivitas } = require('../utils/aktivitas');
+const { untukUser } = require('../utils/fitur');
 
 const signToken = (id) => jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE });
 
@@ -15,6 +16,9 @@ const CABANG_FIELDS = 'nama kode alamat targetOmset targetTransaksi';
 
 const STAFF_ROLES = ['admin', 'karyawan'];
 const ALL_ROLES   = ['superadmin', 'owner', ...STAFF_ROLES];
+
+// Data user + menu dan izin yang berlaku untuknya.
+const denganFitur = async (user) => ({ ...user.toJSON(), ...await untukUser(user) });
 
 const idOf = (ref) => (ref ? String(ref._id || ref) : null);
 
@@ -80,7 +84,7 @@ exports.login = async (req, res) => {
     await user.save({ validateBeforeSave: false });
 
     const token = signToken(user._id);
-    res.json({ success: true, token, user });
+    res.json({ success: true, token, user: await denganFitur(user) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -130,7 +134,7 @@ exports.googleLogin = async (req, res) => {
     await user.save({ validateBeforeSave: false });
 
     const token = signToken(user._id);
-    res.json({ success: true, token, user });
+    res.json({ success: true, token, user: await denganFitur(user) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -141,7 +145,7 @@ exports.getMe = async (req, res) => {
     const user = await User.findById(req.user._id)
       .populate('cabang', CABANG_FIELDS);
     if (!user) return res.status(404).json({ success: false, message: 'User tidak ditemukan' });
-    res.json({ success: true, user });
+    res.json({ success: true, user: await denganFitur(user) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

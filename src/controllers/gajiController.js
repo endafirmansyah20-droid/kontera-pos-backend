@@ -10,6 +10,8 @@ const User       = require('../models/User');
 const { Settings } = require('../models/index');
 const { kirimKeHP } = require('../utils/pengumuman');
 const { hitungSlip, rentangBulan, BISA_DIKOREKSI } = require('../utils/gaji');
+const { absenPernahMati } = require('../utils/fitur');
+const PengaturanFitur = require('../models/PengaturanFitur');
 
 const STAF = ['admin', 'karyawan'];
 const MAKS_RP = 1e9;
@@ -92,12 +94,13 @@ async function susun(owner, bulan, cabangId) {
   const idUser = semua.map(u => u._id);
   const { mulai: awalTahun } = rentangBulan(`${bulan.slice(0, 4)}-01`);
 
-  const [data, absen, closing, slips, setelan] = await Promise.all([
+  const [data, absen, closing, slips, setelan, saklar] = await Promise.all([
     DataGaji.find({ user: { $in: idUser } }).lean(),
     Absensi.find({ user: { $in: idUser }, tanggal: { $gte: awalTahun, $lt: akhir } }).select('user tanggal status approvalStatus checkIn.waktu lembur').lean(),
     ClosingKas.find({ cabang: { $in: idCabang }, createdAt: { $gte: mulai, $lt: akhir }, cashMinus: { $gt: 0 } }).select('cabang type cashMinus cashPlus cashPlusUsed').lean(),
     SlipGaji.find({ owner: owner._id, bulan, user: { $in: idUser } }).lean(),
     Settings.find({ cabang: { $in: idCabang } }).select('cabang storeName storeAddress storePhone').lean(),
+    PengaturanFitur.findOne({ owner: owner._id }).select('riwayatAbsen').lean(),
   ]);
 
   const rekap = new Map(semua.map(u => [String(u._id), { hadir: 0, izin: 0, sakit: 0, cuti: 0, menitLembur: 0, cutiSebelumnya: 0, menunggu: 0 }]));
@@ -141,19 +144,20 @@ async function susun(owner, bulan, cabangId) {
     const namaToko = toko.storeName && toko.storeName !== Settings.schema.path('storeName').defaultValue ? toko.storeName : cabang.nama;
     const jabatan = d.jabatan || (u.role === 'admin' ? 'Admin' : 'Karyawan');
     const terkirim = slip?.status === 'terkirim';
+    const tanpaAbsen = absenPernahMati(saklar?.riwayatAbsen, u.cabang, mulai, akhir);
     const isi = terkirim ? slip.isi : {
       bulan, periode: labelBulan(bulan), nama: u.name, jabatan, mulaiKerja: d.mulaiKerja,
       rekening: d.rekening ? `${d.bank ? `${d.bank} ` : ''}${samarkan(d.rekening)}` : '',
       toko: namaToko, cabang: namaToko === cabang.nama ? '' : cabang.nama,
       alamat: toko.storeAddress || cabang.alamat || '', telepon: toko.storePhone || cabang.telepon || '', penyetuju: owner.name,
-      ...hitungSlip({ aturan, data: d, rekap: r, bulan, selesai, koreksi: slip?.koreksi || {},
+      ...hitungSlip({ aturan, data: d, rekap: r, bulan, selesai, tanpaAbsen, koreksi: slip?.koreksi || {},
         minus: { total: minusCabang[u.cabang] || 0, orang: orang[u.cabang] || 0, ikut: ikutMinus(u) } }),
     };
     return {
       user: u._id, nama: u.name, role: u.role, aktif: u.isActive !== false, cabang: u.cabang, cabangNama: cabang.nama,
       data: { gajiPokok: d.gajiPokok, jabatan: d.jabatan, bank: d.bank, rekening: d.rekening, mulaiKerja: d.mulaiKerja },
       status: terkirim ? 'terkirim' : 'draf', nomor: slip ? nomorSlip(slip) : '', dikirimPada: terkirim ? slip.dikirimPada : null,
-      koreksi: slip?.koreksi || {}, riwayat: slip?.riwayat || [], menunggu: r.menunggu, belumLengkap: !d.gajiPokok, isi,
+      koreksi: slip?.koreksi || {}, riwayat: slip?.riwayat || [], menunggu: tanpaAbsen ? 0 : r.menunggu, tanpaAbsen, belumLengkap: !d.gajiPokok, isi,
     };
   });
   return { daftar, selesai, sudahDiatur: !!aturanAda };
@@ -185,12 +189,17 @@ exports.koreksi = aman(async (req, res) => {
     if (!rupiahSah(masuk[k] ?? 0)) return tolak(res, 'Ada angka yang tidak valid');
     if (masuk[k]) { bersih[k] = masuk[k]; bersih[`${k}Ket`] = teks(masuk[`${k}Ket`], 80); }
   }
+  for (const [k, maks] of [['hariTidakMasuk', 31], ['menitLembur', 31 * 24 * 60]]) {
+    const v = masuk[k] ?? 0;
+    if (!Number.isInteger(v) || v < 0 || v > maks) return tolak(res, 'Hari tidak masuk atau lembur tidak valid');
+    if (v) bersih[k] = v;
+  }
   if (bersih.potonganLain && !bersih.potonganLainKet) return tolak(res, 'Tulis keterangan potongan lain, misalnya kasbon');
 
   const lama = await SlipGaji.findOne({ user: user._id, bulan }).lean();
   if (lama?.status === 'terkirim') return tolak(res, 'Slip sudah dikirim. Buka lagi dulu untuk mengubahnya.', 409);
   const tulis = (v) => (v == null ? 'otomatis' : v);
-  const berubah = [...BISA_DIKOREKSI, 'bonus', 'potonganLain'].filter(k => (lama?.koreksi?.[k] ?? null) !== (bersih[k] ?? null));
+  const berubah = [...BISA_DIKOREKSI, 'bonus', 'potonganLain', 'hariTidakMasuk', 'menitLembur'].filter(k => (lama?.koreksi?.[k] ?? null) !== (bersih[k] ?? null));
   const rincian = berubah.map(k => `${k}: ${tulis(lama?.koreksi?.[k])} -> ${tulis(bersih[k])}`).join(', ');
   // status ikut di saringan: slip yang baru saja dikirim dari perangkat lain tidak tertimpa (index unik menolak)
   try {

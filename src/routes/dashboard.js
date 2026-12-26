@@ -2,8 +2,11 @@ const router = require('express').Router();
 const { getDashboard, getChartData, getTargetOmset, setTargetOmset, getKategoriStats } = require('../controllers/mainController');
 const { protect, cabangFilterWithOwner, ownerStrict } = require('../middleware/auth');
 
+const { muatFitur, saringAngka } = require('../utils/fitur');
+
 router.use(protect);
 router.use(cabangFilterWithOwner);
+router.use(muatFitur, saringAngka);
 router.get('/', getDashboard);
 router.get('/chart-data', getChartData);
 // GET target omset/transaksi: semua role (karyawan/admin/owner/superadmin) boleh baca

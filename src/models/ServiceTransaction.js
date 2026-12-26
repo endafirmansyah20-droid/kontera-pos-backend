@@ -62,6 +62,7 @@ const serviceTransactionSchema = new mongoose.Schema({
   createdBy:  { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   technician: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: false, default: null },
   notes:      { type: String, default: '' },
+  poinMember: { type: Number, default: null }, // poin yang diberikan saat diambil; null = data lama
   isVoid:     { type: Boolean, default: false },
   isArchived: { type: Boolean, default: false },
   cabang: { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang', index: true },

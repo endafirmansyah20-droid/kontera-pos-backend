@@ -102,5 +102,6 @@ mongoose.connect(process.env.MONGODB_URI)
     server.listen(PORT, HOST, () => console.log(`🚀 Server running on ${HOST}:${PORT}`));
     require('./utils/modalHarian').mulaiPenjadwalModalHarian();
     require('./utils/notifStok').mulaiPenjadwalNotifStok();
+    require('./utils/backupOtomatis').mulaiPenjadwalBackup();
   })
   .catch(err => { console.error('MongoDB Error:', err); if (mongoose.connection.readyState === 1) process.exit(1); });

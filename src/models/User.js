@@ -18,7 +18,8 @@ const userSchema = new mongoose.Schema({
   cabang:   { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang', default: null },
   avatar:   { type: String, default: '' },
   isActive: { type: Boolean, default: true },
-  lastLogin:{ type: Date }
+  lastLogin:{ type: Date },
+  terakhirAktif: { type: Date } // terakhir memakai aplikasi, dicatat paling sering sejam sekali
 }, { timestamps: true });
 
 userSchema.pre('save', async function(next) {

@@ -2,6 +2,7 @@ const mongoose   = require('mongoose');
 const Cabang     = require('../models/Cabang');
 const User       = require('../models/User');
 const Pengumuman = require('../models/Pengumuman');
+const { catatAktivitas } = require('../utils/aktivitas');
 const { STAF, saringanUntuk, untukUser, kirimKeHP } = require('../utils/pengumuman');
 
 const PERAN = ['owner', 'admin', 'karyawan'];
@@ -69,6 +70,7 @@ exports.kirim = aman(async (req, res) => {
   if (sehari >= MAKS_PER_HARI) return tolak(res, 'Pengumuman hari ini sudah terlalu banyak. Coba lagi besok.', 429);
 
   const data = await Pengumuman.create(baru);
+  await catatAktivitas(req.user, `Pengumuman "${judul}" dikirim`);
   res.status(201).json({ success: true, data });
   // Notifikasi HP menyusul di belakang, supaya pengirim tidak menunggu.
   try { await kirimKeHP(data); } catch (err) { console.error('[pengumuman] gagal kirim ke HP:', err.message); }

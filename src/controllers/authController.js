@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
 const Cabang = require('../models/Cabang');
+const { catatAktivitas } = require('../utils/aktivitas');
 
 const signToken = (id) => jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE });
 
@@ -51,6 +52,7 @@ exports.register = async (req, res) => {
     if (existing) return res.status(400).json({ success: false, message: 'Username sudah digunakan' });
 
     const user = await User.create({ name, username, password, role, cabang: cabang || null });
+    await catatAktivitas(req.user, `Pengguna ${name} ditambahkan`);
     res.status(201).json({ success: true, user });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -185,6 +187,7 @@ exports.updateUser = async (req, res) => {
     if (cabang !== undefined) user.cabang  = cabang || null;
 
     await user.save({ validateBeforeSave: false });
+    await catatAktivitas(req.user, isActive !== undefined && !name ? `Akun ${user.name} ${isActive ? 'diaktifkan' : 'dinonaktifkan'}` : `Data pengguna ${user.name} diubah${password ? ', termasuk password' : ''}`);
     const updated = await User.findById(user._id).populate('cabang', 'nama kode');
     res.json({ success: true, user: updated });
   } catch (err) {
@@ -199,6 +202,7 @@ exports.deleteUser = async (req, res) => {
     if (!canManageUser(req.user, user))
       return res.status(403).json({ success: false, message: 'Tidak bisa menghapus user ini' });
     await User.findByIdAndDelete(user._id);
+    await catatAktivitas(req.user, `Pengguna ${user.name} dihapus`);
     res.json({ success: true, message: 'User dihapus' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -221,6 +225,7 @@ exports.resetPassword = async (req, res) => {
 
     user.password = newPassword;
     await user.save();
+    await catatAktivitas(req.user, `Password ${user.name} diganti`);
     res.json({ success: true, message: `Password ${user.name} berhasil direset` });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

@@ -1,0 +1,18 @@
+const mongoose = require('mongoose');
+
+// Satu baris tiap kali superadmin mengonfirmasi pembayaran. Nama toko disalin supaya
+// riwayat tetap terbaca walaupun toko atau akunnya berubah.
+const schema = new mongoose.Schema({
+  subscription:  { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription', required: true, index: true },
+  cabang:        { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang' },
+  owner:         { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  namaCabang:    { type: String, default: '' },
+  namaOwner:     { type: String, default: '' },
+  bulan:         { type: Number, required: true, min: 1, max: 24 },
+  jumlah:        { type: Number, required: true, min: 0 },
+  berlakuSampai: { type: Date, required: true },
+  oleh:          { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+schema.index({ createdAt: -1 });
+
+module.exports = mongoose.model('PembayaranLangganan', schema);

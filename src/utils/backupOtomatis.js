@@ -7,6 +7,7 @@ const { Writable } = require('stream');
 const { pipeline } = require('stream/promises');
 const mongoose = require('mongoose');
 const { tanggalWIB } = require('./modalHarian');
+const kabariSuperadmin = require('./kabariSuperadmin');
 
 // Backup seluruh database tiap malam memakai mongodump (proses terpisah, jadi aplikasi tidak terbebani).
 // Hanya berjalan kalau FOLDER sudah dibuat, supaya backend lokal tidak ikut menyalin data asli.
@@ -102,18 +103,6 @@ function rapikan(catatan) {
   for (const t of Object.keys(catatan.hari)) if (!ada.has(t) && !terbaru.has(t)) delete catatan.hari[t];
 }
 
-async function kabariSuperadmin(pesan) {
-  try {
-    const kirim = require('./kirimNotif').ambilPengirim();
-    if (!kirim) return;
-    const User = require('../models/User');
-    const PerangkatNotif = require('../models/PerangkatNotif');
-    const akun = await User.find({ role: 'superadmin', isActive: true }).distinct('_id');
-    const hp = await PerangkatNotif.find({ user: { $in: akun } }).select('token').lean();
-    await Promise.all(hp.map(p => kirim(p.token, { judul: 'Backup database gagal', isi: pesan, data: { jenis: 'backup_gagal' }, kanal: 'pengumuman' })));
-  } catch (err) { console.error('[backup] kabar ke superadmin gagal:', err.message); }
-}
-
 let sedangJalan = false;
 async function jalankanBackup() {
   if (sedangJalan) return null;
@@ -133,7 +122,7 @@ async function jalankanBackup() {
     if (hasil.status === 'berhasil') rapikan(catatan);
     tulisCatatan(catatan);
     console.log(`[backup] ${tanggal} percobaan ${percobaan}: ${hasil.status}${hasil.pesan ? `, ${hasil.pesan}` : `, ${(hasil.ukuran / 1048576).toFixed(1)} MB`}`);
-    if (hasil.status === 'gagal' && percobaan === KABARI_SETELAH) await kabariSuperadmin(`${hasil.pesan}. Sudah dicoba ${percobaan} kali. Buka menu Database untuk melihatnya.`);
+    if (hasil.status === 'gagal' && percobaan === KABARI_SETELAH) await kabariSuperadmin('Backup database gagal', `${hasil.pesan}. Sudah dicoba ${percobaan} kali. Buka menu Database untuk melihatnya.`, 'backup_gagal');
     return catatan.hari[tanggal];
   } finally { sedangJalan = false; }
 }

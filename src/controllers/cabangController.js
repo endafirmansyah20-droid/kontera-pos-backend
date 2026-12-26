@@ -1,5 +1,6 @@
 const Cabang = require('../models/Cabang');
 const User   = require('../models/User');
+const { catatAktivitas } = require('../utils/aktivitas');
 
 // GET semua cabang
 exports.getAll = async (req, res) => {
@@ -44,6 +45,7 @@ exports.create = async (req, res) => {
       cabang:    cabang._id,
     });
 
+    await catatAktivitas(req.user, `Toko ${nama} ditambahkan`);
     res.status(201).json({ success: true, data: cabang, message: `Cabang ${nama} berhasil dibuat` });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -58,6 +60,7 @@ exports.update = async (req, res) => {
       { new: true }
     );
     if (!cabang) return res.status(404).json({ success: false, message: 'Cabang tidak ditemukan' });
+    await catatAktivitas(req.user, isActive === true ? `Toko ${cabang.nama} diaktifkan` : `Data toko ${cabang.nama} diubah`);
     res.json({ success: true, data: cabang });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
@@ -69,6 +72,7 @@ exports.deactivate = async (req, res) => {
       req.params.id, { isActive: false }, { new: true }
     );
     if (!cabang) return res.status(404).json({ success: false, message: 'Cabang tidak ditemukan' });
+    await catatAktivitas(req.user, `Toko ${cabang.nama} dinonaktifkan`);
     res.json({ success: true, message: `Cabang ${cabang.nama} dinonaktifkan` });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };

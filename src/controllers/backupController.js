@@ -1,4 +1,5 @@
 const backup = require('../utils/backupOtomatis');
+const { catatAktivitas } = require('../utils/aktivitas');
 
 exports.status = (req, res) => {
   try { res.json({ success: true, data: backup.status() }); }
@@ -20,7 +21,7 @@ exports.unduh = (req, res) => {
   if (!lokasi) return res.status(404).json({ success: false, message: 'File backup tidak ada' });
   res.setHeader('Cache-Control', 'no-store');
   res.download(lokasi, backup.namaFile(req.params.tanggal), err => {
-    if (!err) { try { backup.catatUnduhan(); } catch (e) { console.error('[backup] catat unduhan:', e.message); } }
+    if (!err) { catatAktivitas(req.user, `Backup ${req.params.tanggal} diunduh`); try { backup.catatUnduhan(); } catch (e) { console.error('[backup] catat unduhan:', e.message); } }
     else if (!res.headersSent) res.status(500).json({ success: false, message: 'File backup gagal dikirim' });
   });
 };

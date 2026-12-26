@@ -2,6 +2,7 @@ const mongoose     = require('mongoose');
 const User         = require('../models/User');
 const Cabang       = require('../models/Cabang');
 const Subscription = require('../models/Subscription');
+const PengaturanPlatform = require('../models/PengaturanPlatform');
 const jwt          = require('jsonwebtoken');
 const { hitungModalCabang, tanggalWIB } = require('../utils/modalHarian');
 
@@ -11,7 +12,6 @@ const REKENING = [
   { bank: 'BRI',     no: '372701030137531',nama: 'Enda Firmansyah' },
 ];
 
-const HARGA_CABANG   = 30000;
 const MAX_CABANG     = 15;
 
 // ── Registrasi Owner Baru ─────────────────────────────────────────
@@ -112,7 +112,7 @@ exports.getDashboard = async (req, res) => {
         cabangAktif,
         sisaSlot,
         maxCabang: MAX_CABANG,
-        hargaPerCabang: HARGA_CABANG,
+        hargaPerCabang: (await PengaturanPlatform.ambil()).hargaPerBulan,
         rekening: REKENING,
         subscriptions: subs,
       }
@@ -150,11 +150,12 @@ exports.requestTambahCabang = async (req, res) => {
       createdBy: owner._id,
     });
 
+    const { hargaPerBulan } = await PengaturanPlatform.ambil();
     const sub = await Subscription.create({
       owner: owner._id,
       cabang: cabang._id,
       status: 'nonaktif', // tunggu konfirmasi bayar
-      harga: HARGA_CABANG,
+      harga: hargaPerBulan,
     });
 
     res.json({
@@ -163,9 +164,9 @@ exports.requestTambahCabang = async (req, res) => {
       data: {
         cabang,
         subscription: sub,
-        tagihan: HARGA_CABANG,
+        tagihan: hargaPerBulan,
         rekening: REKENING,
-        instruksi: `Transfer Rp ${HARGA_CABANG.toLocaleString('id-ID')} ke salah satu rekening di atas. Konfirmasi via WhatsApp dengan bukti transfer.`,
+        instruksi: `Transfer Rp ${hargaPerBulan.toLocaleString('id-ID')} ke salah satu rekening di atas. Konfirmasi via WhatsApp dengan bukti transfer.`,
       }
     });
   } catch (err) {
@@ -188,35 +189,7 @@ exports.getAllSubscriptions = async (req, res) => {
 };
 
 // ── Konfirmasi Pembayaran (superadmin) ────────────────────────────
-exports.konfirmasiPembayaran = async (req, res) => {
-  try {
-    const { subscriptionId } = req.params;
-    const { bulan = 1 } = req.body; // berapa bulan yang dibayar
-
-    const sub = await Subscription.findById(subscriptionId).populate('cabang');
-    if (!sub) return res.status(404).json({ success: false, message: 'Subscription tidak ditemukan' });
-
-    // Hitung expired date
-    const now = new Date();
-    const expired = sub.expiredAt && sub.expiredAt > now ? new Date(sub.expiredAt) : now;
-    expired.setMonth(expired.getMonth() + parseInt(bulan));
-
-    sub.status    = 'aktif';
-    sub.expiredAt = expired;
-    await sub.save();
-
-    // Aktifkan cabang
-    await Cabang.findByIdAndUpdate(sub.cabang._id, { isActive: true });
-
-    res.json({
-      success: true,
-      message: `Cabang ${sub.cabang.nama} berhasil diaktifkan sampai ${expired.toLocaleDateString('id-ID')}`,
-      data: sub,
-    });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-};
+exports.konfirmasiPembayaran = require('./superadminController').konfirmasi;
 
 // ── Nonaktifkan Cabang Expired (cron / manual) ────────────────────
 exports.checkExpired = async (req, res) => {

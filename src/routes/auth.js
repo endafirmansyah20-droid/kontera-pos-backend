@@ -2,10 +2,14 @@
 const router = require('express').Router();
 const ctrl = require('../controllers/authController');
 const { protect, adminOnly, ownerOnly, adminAtauOwnerCabang, cabangFilterWithOwner } = require('../middleware/auth');
-const { batasLogin } = require('../utils/batasLogin');
+const lupa = require('../controllers/lupaPasswordController');
+const { batasLogin, batasPermintaan } = require('../utils/batasLogin');
 
 router.post('/login', batasLogin('toko'), ctrl.login);
 router.post('/google', ctrl.googleLogin);
+router.post('/lupa-password', batasPermintaan('lupa', 20), lupa.mintaKode);
+router.post('/lupa-password/cek', batasPermintaan('lupa-cek', 60), lupa.cekKode);
+router.post('/lupa-password/baru', batasPermintaan('lupa-baru', 60), lupa.passwordBaru);
 router.post('/register', protect, ownerOnly, ctrl.register); // owner/superadmin
 router.get('/me', protect, ctrl.getMe);
 router.get('/users', protect, cabangFilterWithOwner, adminAtauOwnerCabang, ctrl.getUsers);

@@ -19,6 +19,7 @@ const userSchema = new mongoose.Schema({
   avatar:   { type: String, default: '' },
   isActive: { type: Boolean, default: true },
   lastLogin:{ type: Date },
+  sesiSejak:{ type: Date }, // login sebelum waktu ini ditolak (diisi saat reset password lewat email)
   terakhirAktif: { type: Date } // terakhir memakai aplikasi, dicatat paling sering sejam sekali
 }, { timestamps: true });
 

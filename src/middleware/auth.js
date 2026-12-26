@@ -14,6 +14,9 @@ exports.protect = async (req, res, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     req.user = await User.findById(decoded.id).populate('cabang', 'nama kode');
     if (!req.user?.isActive) return res.status(401).json({ success: false, message: 'Akun tidak aktif' });
+    if (req.user.sesiSejak && decoded.iat < Math.floor(req.user.sesiSejak / 1000)) {
+      return res.status(401).json({ success: false, message: 'Password sudah diganti, silakan masuk lagi' });
+    }
     if (Date.now() - (req.user.terakhirAktif || 0) > 3600000) {
       User.updateOne({ _id: req.user._id }, { $set: { terakhirAktif: new Date() } }, { timestamps: false }).catch(() => {});
     }

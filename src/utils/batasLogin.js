@@ -36,6 +36,19 @@ const bersihkan = () => {
 };
 setInterval(bersihkan, 5 * 60 * 1000).unref();
 
+// Membatasi semua permintaan (berhasil maupun gagal) dari satu alamat internet per 15 menit.
+exports.batasPermintaan = (jenis, maks) => (req, res, next) => {
+  const { ip, pasti } = alamatAsli(req);
+  if (!pasti) return next();
+  const kunci = `${jenis}|${ip}`;
+  if ((ambil(kunci)?.jumlah || 0) >= maks) {
+    return res.status(429).json({ success: false, message: 'Terlalu banyak permintaan. Coba lagi 15 menit lagi.' });
+  }
+  if (catatan.size > MAKS_CATATAN) bersihkan();
+  tambah(kunci);
+  next();
+};
+
 // Middleware route login. Percobaan dihitung SEBELUM password diperiksa, supaya
 // banyak permintaan bersamaan tidak lolos dari batas.
 exports.batasLogin = (jenis) => (req, res, next) => {

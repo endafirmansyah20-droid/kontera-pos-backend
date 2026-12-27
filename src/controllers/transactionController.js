@@ -722,6 +722,9 @@ exports.editItemTransaksi = async (req, res) => {
     const newSellPrice   = parseFloat(sellPrice)    || oldSellPrice;
     const newModalAmount = parseFloat(purchasePrice) || oldModalAmount;
     const newCashback    = parseFloat(cashback)      || 0;
+    // Yang diedit adalah harga per barang, jadi perubahan saldonya dikali jumlah barang.
+    // Nominal tarik tunai selalu untuk satu kali tarik.
+    const jumlah = item.quantity || 1;
 
     const Saldo = require('../models/Saldo');
 
@@ -740,8 +743,8 @@ exports.editItemTransaksi = async (req, res) => {
           totalSelisih = selisihNominal + selisihCashback;
         } else {
           // Transaksi biasa: modal naik → saldo BERKURANG
-          const selisihModal    = oldModalAmount - newModalAmount;
-          const selisihCashback = newCashback - oldCashback;
+          const selisihModal    = (oldModalAmount - newModalAmount) * jumlah;
+          const selisihCashback = (newCashback - oldCashback) * jumlah;
           totalSelisih = selisihModal + selisihCashback;
         }
 
@@ -758,7 +761,7 @@ exports.editItemTransaksi = async (req, res) => {
     }
 
     // ── Update kas tunai jika bayar cash (harga jual berubah) ──
-    const selisihHargaJual = newSellPrice - oldSellPrice;
+    const selisihHargaJual = (newSellPrice - oldSellPrice) * jumlah;
     if (selisihHargaJual !== 0 && transaction.paymentMethod === 'cash') {
       const kasTunai = await Saldo.findOne(
         { akunId: { $regex: '^tunai' }, ...(req.cabangFilter||{}) },
@@ -822,8 +825,8 @@ exports.editItemTransaksi = async (req, res) => {
     transaction.items[itemIndex].modalAmount  = newModalAmount;
     transaction.items[itemIndex].cashback     = newCashback;
     transaction.items[itemIndex].profit       = item.category === 'tarik_tunai'
-      ? newSellPrice + newCashback
-      : (newSellPrice - newModalAmount) + newCashback;
+      ? newSellPrice * jumlah + newCashback
+      : (newSellPrice - newModalAmount) * jumlah + newCashback;
 
     // ── Recalculate total transaksi ───────────────────────
     const totalLama = transaction.total;

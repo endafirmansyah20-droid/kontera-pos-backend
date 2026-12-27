@@ -43,7 +43,18 @@ const transactionSchema = new mongoose.Schema({
   total: { type: Number, required: true },
   totalProfit: { type: Number, default: 0 },
   
-  paymentMethod: { type: String, enum: ['cash', 'qris', 'transfer', 'hutang'], default: 'cash' },
+  paymentMethod: { type: String, enum: ['cash', 'qris', 'transfer', 'hutang', 'campuran'], default: 'cash' },
+  // Terisi hanya kalau paymentMethod 'campuran': tunai + sisa = total.
+  campuran: {
+    type: new mongoose.Schema({
+      tunai:    { type: Number, required: true },
+      sisa:     { type: Number, required: true },
+      metode:   { type: String, enum: ['qris', 'transfer'], required: true },
+      akunId:   { type: String, required: true },
+      namaAkun: { type: String },
+    }, { _id: false }),
+    default: undefined,
+  },
   paymentStatus: { type: String, enum: ['lunas', 'hutang', 'partial'], default: 'lunas' },
   amountPaid: { type: Number },
   change: { type: Number, default: 0 },

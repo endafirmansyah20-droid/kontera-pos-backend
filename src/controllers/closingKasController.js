@@ -76,27 +76,33 @@ exports.getSummaryHariIni = async (req, res) => {
     const kasTunaiQuery = cabangObjId
       ? { akunId: 'tunai', $or: [{ cabang: cabangObjId }, { cabang: cabangStr }] }
       : { akunId: kasTunaiKey };
-    const [txCash, txQris, txTransfer, pengeluaran, kasTunai, ks] = await Promise.all([
+    const [txCash, txQris, txTransfer, txCampuran, pengeluaran, kasTunai, ks] = await Promise.all([
       Transaction.find({ transactionDate: { $gte: start, $lte: end }, paymentMethod: 'cash', isVoid: false, type: 'penjualan', ...cabangQ }),
       Transaction.find({ transactionDate: { $gte: start, $lte: end }, paymentMethod: 'qris', isVoid: false, type: 'penjualan', ...cabangQ }),
       Transaction.find({ transactionDate: { $gte: start, $lte: end }, paymentMethod: 'transfer', isVoid: false, type: 'penjualan', ...cabangQ }),
+      Transaction.find({ transactionDate: { $gte: start, $lte: end }, paymentMethod: 'campuran', isVoid: false, type: 'penjualan', ...cabangQ }).select('campuran').lean(),
       Finance.find({ date: { $gte: start, $lte: end }, type: 'pengeluaran', ...cabangQ }),
       Saldo.findOne(kasTunaiQuery).then(r => r || Saldo.findOne({ akunId: kasTunaiKey })),
       getKasSummary(cabangObjId)
     ]);
 
+    // Bayar campuran dihitung di dua tempat: bagian tunai dan bagian QRIS/transfer.
+    const campur = (metode) => txCampuran.filter(t => t.campuran?.metode === metode);
+    const jumlahSisa = (metode) => campur(metode).reduce((s, t) => s + t.campuran.sisa, 0);
+    const pemasukanCash = txCash.reduce((s, t) => s + t.total, 0) + txCampuran.reduce((s, t) => s + (t.campuran?.tunai || 0), 0);
+
     res.json({
       success: true,
       data: {
         tanggal: tgl,
-        totalPemasukanCash: txCash.reduce((s, t) => s + t.total, 0),
+        totalPemasukanCash: pemasukanCash,
         totalPengeluaranCash: pengeluaran.reduce((s, f) => s + f.amount, 0),
-        totalTransaksiCash: txCash.reduce((s, t) => s + t.total, 0) - pengeluaran.reduce((s, f) => s + f.amount, 0),
-        jumlahTransaksiCash: txCash.length,
-        totalQris: txQris.reduce((s, t) => s + t.total, 0),
-        totalTransfer: txTransfer.reduce((s, t) => s + t.total, 0),
-        jumlahTransaksiQris: txQris.length,
-        jumlahTransaksiTransfer: txTransfer.length,
+        totalTransaksiCash: pemasukanCash - pengeluaran.reduce((s, f) => s + f.amount, 0),
+        jumlahTransaksiCash: txCash.length + txCampuran.length,
+        totalQris: txQris.reduce((s, t) => s + t.total, 0) + jumlahSisa('qris'),
+        totalTransfer: txTransfer.reduce((s, t) => s + t.total, 0) + jumlahSisa('transfer'),
+        jumlahTransaksiQris: txQris.length + campur('qris').length,
+        jumlahTransaksiTransfer: txTransfer.length + campur('transfer').length,
         saldoSistem: kasTunai?.saldo || 0,
         // Kumulatif Cash Plus & Minus
         totalCashPlusKumulatif: ks.totalCashPlus,

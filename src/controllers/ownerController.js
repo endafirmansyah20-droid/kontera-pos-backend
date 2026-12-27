@@ -999,13 +999,15 @@ exports.getPenjualanAnalytics = async (req, res) => {
     ];
     const metodeGlobalPipeline = [
       { $match: rangeMatch },
-      { $group: { _id: '$paymentMethod', total: { $sum: '$total' }, count: { $sum: 1 } } }
+      ...require('../utils/bayarCampuran').PECAH_METODE,
+      { $group: { _id: '$bayar.metode', total: { $sum: '$bayar.nominal' }, count: { $sum: 1 } } }
     ];
     const metodePerCabangPipeline = [
       { $match: rangeMatch },
+      ...require('../utils/bayarCampuran').PECAH_METODE,
       { $group: {
-          _id: { cabang: '$cabang', method: '$paymentMethod' },
-          total: { $sum: '$total' },
+          _id: { cabang: '$cabang', method: '$bayar.metode' },
+          total: { $sum: '$bayar.nominal' },
           count: { $sum: 1 }
       }}
     ];
@@ -1194,9 +1196,10 @@ exports.getDashboardWidgets = async (req, res) => {
       Transaction.aggregate(topProdukPipeline('digital')),
       Transaction.aggregate([
         { $match: baseMatch },
+        ...require('../utils/bayarCampuran').PECAH_METODE,
         { $group: {
-            _id: '$paymentMethod',
-            total: { $sum: '$total' },
+            _id: '$bayar.metode',
+            total: { $sum: '$bayar.nominal' },
             count: { $sum: 1 },
         } },
       ]),

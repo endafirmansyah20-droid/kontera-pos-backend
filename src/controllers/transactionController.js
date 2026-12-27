@@ -5,7 +5,8 @@ const { earnPointsAfterTransaction } = require('./pointController');
 const Product = require('../models/Product');
 const Saldo = require('../models/Saldo');
 const MutasiSaldo = require('../models/MutasiSaldo');
-const { ubahSaldo } = require('../utils/saldo');
+const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
+const { susunCampuran, catatCampuran } = require('../utils/bayarCampuran');
 const { Customer, Finance, StockLog } = require('../models/index');
 
 // Saldo yang dikoreksi saat batal/edit harus milik cabang transaksi itu. Kalau akunnya
@@ -167,7 +168,10 @@ exports.createTransaction = async (req, res) => {
 
       const discountAmt = discount || 0;
       const total = subtotal - discountAmt;
-      const change = amountPaid ? amountPaid - total : 0;
+      const change = amountPaid && paymentMethod !== 'campuran' ? amountPaid - total : 0;
+      const campuran = paymentMethod === 'campuran'
+        ? await susunCampuran(req.body.campuran, total, req.cabangFilter || {}, session)
+        : undefined;
 
       const cabangId = req.user.role === 'superadmin'
         ? (req.body.cabang || null)
@@ -185,7 +189,8 @@ exports.createTransaction = async (req, res) => {
         totalProfit,
         paymentMethod: paymentMethod || 'cash',
         paymentStatus: paymentMethod === 'hutang' ? 'hutang' : 'lunas',
-        amountPaid,
+        amountPaid: campuran ? total : amountPaid,
+        campuran,
         change: change > 0 ? change : 0,
         transferData: req.body.transferData || null,
         type: type || 'penjualan',
@@ -219,6 +224,11 @@ exports.createTransaction = async (req, res) => {
             createdBy: req.user._id,
           }, session);
         }
+      }
+
+      if (campuran) {
+        await catatCampuran(campuran, campuran, (label) => `Bayar campuran (${label}) ${transaction.invoiceNumber}`,
+          req.cabangFilter || {}, req.user._id, session);
       }
 
       // ── Kurangi Kas Tunai untuk transaksi Tarik Tunai ─────────
@@ -276,7 +286,7 @@ exports.createTransaction = async (req, res) => {
     const populated = await Transaction.findById(transaction._id).populate('customer', 'name phone');
     res.status(201).json({ success: true, data: populated, earnedPoints });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message });
   } finally {
     await session.endSession();
   }
@@ -563,6 +573,12 @@ exports.voidTransaction = async (req, res) => {
         }
       }
 
+      if (transaction.paymentMethod === 'campuran' && transaction.campuran) {
+        const { tunai, sisa } = transaction.campuran;
+        await catatCampuran(transaction.campuran, { tunai: -tunai, sisa: -sisa }, (label) => `VOID ${label} | ${transaction.invoiceNumber}`,
+          cabangTransaksi(transaction, req), req.user._id, session);
+      }
+
       // ── Batalkan poin member jika ada ────────────────────────
       if (transaction.customer) {
         const PointLog = require('../models/PointLog');
@@ -810,9 +826,23 @@ exports.editItemTransaksi = async (req, res) => {
       : (newSellPrice - newModalAmount) + newCashback;
 
     // ── Recalculate total transaksi ───────────────────────
+    const totalLama = transaction.total;
     transaction.subtotal    = transaction.items.reduce((s, i) => s + i.subtotal, 0);
     transaction.total       = transaction.subtotal - (transaction.discount || 0);
     transaction.totalProfit = transaction.items.reduce((s, i) => s + (i.profit || 0), 0);
+
+    // Bayar campuran: selisih harga masuk ke bagian tunai. Kalau turunnya melebihi
+    // bagian tunai, sisanya mengurangi akun QRIS/transfer.
+    if (transaction.paymentMethod === 'campuran' && transaction.campuran && transaction.total !== totalLama) {
+      const { tunai, sisa } = transaction.campuran;
+      const tunaiBaru = Math.max(0, tunai + transaction.total - totalLama);
+      const sisaBaru  = transaction.total - tunaiBaru;
+      await dalamTransaksi((session) => catatCampuran(transaction.campuran, { tunai: tunaiBaru - tunai, sisa: sisaBaru - sisa },
+        (label) => `Edit harga jual ${transaction.invoiceNumber} — penyesuaian ${label}`, cabangTransaksi(transaction, req), req.user._id, session));
+      transaction.campuran.tunai = tunaiBaru;
+      transaction.campuran.sisa  = sisaBaru;
+      transaction.amountPaid     = transaction.total;
+    }
 
     await transaction.save({ validateBeforeSave: false });
 

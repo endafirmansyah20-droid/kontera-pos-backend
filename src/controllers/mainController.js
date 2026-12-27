@@ -722,9 +722,10 @@ exports.getMonthlyDetail = async (req, res) => {
       // Breakdown per metode bayar
       Transaction.aggregate([
         { $match: txMatch },
+        ...require('../utils/bayarCampuran').PECAH_METODE,
         { $group: {
-          _id: '$paymentMethod',
-          total:    { $sum: '$total' },
+          _id: '$bayar.metode',
+          total:    { $sum: '$bayar.nominal' },
           jumlahTx: { $sum: 1 },
         }},
         { $sort: { total: -1 } }

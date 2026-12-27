@@ -4,6 +4,8 @@ const subscriptionSchema = new mongoose.Schema({
   owner:      { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   cabang:     { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang', required: true },
   status:     { type: String, enum: ['aktif', 'nonaktif', 'gratis'], default: 'gratis' },
+  // Diisi sejak harga baru (Des 2026). Kosong = langganan lama. Lihat utils/tarif.js.
+  jenis:      { type: String, enum: ['pertama', 'tambahan'] },
   expiredAt:  { type: Date, default: null },
   harga:      { type: Number, default: 30000 },
 }, { timestamps: true });

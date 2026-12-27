@@ -7,6 +7,7 @@ const PembayaranLangganan = require('../models/PembayaranLangganan');
 const AktivitasSuperadmin = require('../models/AktivitasSuperadmin');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
 const backup = require('../utils/backupOtomatis');
+const { hargaUntuk, masaCoba } = require('../utils/tarif');
 const { ukur } = require('../utils/kapasitasDb');
 const { catatAktivitas } = require('../utils/aktivitas');
 
@@ -31,7 +32,7 @@ const awalBulanWIB = (mundur = 0, dari = new Date()) => {
 // 'menunggu' | 'lewat' | 'hampir' | 'aktif' | 'gratis' | 'tanpa'
 function keadaan(sub, kini = new Date()) {
   if (!sub) return 'tanpa';
-  if (sub.status === 'gratis') return 'gratis';
+  if (sub.status === 'gratis' && (!masaCoba(sub) || sub.expiredAt - kini > HAMPIR_HABIS * HARI)) return 'gratis';
   if (sub.status === 'nonaktif') return 'menunggu';
   if (!sub.expiredAt) return 'aktif';
   if (sub.expiredAt < kini) return 'lewat';
@@ -40,10 +41,11 @@ function keadaan(sub, kini = new Date()) {
 const URUTAN = ['menunggu', 'lewat', 'hampir', 'aktif', 'gratis', 'tanpa'];
 
 async function kumpulkan() {
-  const [cabangs, subs, users] = await Promise.all([
+  const [cabangs, subs, users, tarif] = await Promise.all([
     Cabang.find().select('nama kode alamat telepon isActive owner createdAt').sort('createdAt').lean(),
     Subscription.find().sort('createdAt').lean(),
     User.find({ role: { $ne: 'superadmin' } }).select('name username email role cabang isActive lastLogin terakhirAktif createdAt').lean(),
+    PengaturanPlatform.ambil(),
   ]);
   const subCabang = new Map(subs.map(s => [String(s.cabang), s]));
   const pemilik = new Map(users.filter(u => u.role === 'owner').map(u => [String(u._id), u]));
@@ -64,6 +66,7 @@ async function kumpulkan() {
       return {
         _id: c._id, nama: c.nama, kode: c.kode, alamat: c.alamat, telepon: c.telepon, isActive: c.isActive, createdAt: c.createdAt,
         langganan: s?._id || null, keadaan: keadaan(s), berlakuSampai: s?.expiredAt || null,
+        harga: s ? hargaUntuk(s, tarif) : null, masaCoba: masaCoba(s),
       };
     });
     const terakhir = Math.max(0, ...aktifPada);
@@ -84,7 +87,7 @@ async function kumpulkan() {
 
 const baris = (pelanggan) => pelanggan.flatMap(p => p.cabang.filter(c => c.langganan).map(c => ({
   _id: c.langganan, cabang: c._id, nama: c.nama, kode: c.kode, pemilik: p.pemilik?.nama || '', telepon: c.telepon || p.telepon,
-  keadaan: c.keadaan, berlakuSampai: c.berlakuSampai, dibuat: c.createdAt,
+  keadaan: c.keadaan, berlakuSampai: c.berlakuSampai, harga: c.harga, masaCoba: c.masaCoba, dibuat: c.createdAt,
 }))).sort((a, b) => URUTAN.indexOf(a.keadaan) - URUTAN.indexOf(b.keadaan)
   || new Date(a.berlakuSampai || 8.64e15) - new Date(b.berlakuSampai || 8.64e15));
 
@@ -156,12 +159,11 @@ exports.konfirmasi = aman(async (req, res) => {
   if (!mongoose.isValidObjectId(id)) return tolak(res, 'Langganan tidak ditemukan', 404);
   const bulan = Number(req.body.bulan ?? 1);
   if (!Number.isInteger(bulan) || bulan < 1 || bulan > 24) return tolak(res, 'Lama langganan harus 1 sampai 24 bulan');
-  const { hargaPerBulan } = await PengaturanPlatform.ambil();
-  const jumlah = req.body.jumlah === undefined ? hargaPerBulan * bulan : Number(req.body.jumlah);
-  if (!Number.isInteger(jumlah) || jumlah < 0 || jumlah > 100000000) return tolak(res, 'Jumlah pembayaran tidak valid');
-
   const sub = await Subscription.findById(id).populate('cabang', 'nama').populate('owner', 'name').lean();
   if (!sub?.cabang) return tolak(res, 'Langganan tidak ditemukan', 404);
+  const harga = hargaUntuk(sub, await PengaturanPlatform.ambil());
+  const jumlah = req.body.jumlah === undefined ? harga * bulan : Number(req.body.jumlah);
+  if (!Number.isInteger(jumlah) || jumlah < 0 || jumlah > 100000000) return tolak(res, 'Jumlah pembayaran tidak valid');
   // Layar mengirim masa berlaku yang dilihatnya. Kalau sudah berubah, berarti tombolnya tertekan dua kali.
   if (req.body.sebelum !== undefined && +new Date(req.body.sebelum || 0) !== +(sub.expiredAt || 0)) {
     return tolak(res, 'Pembayaran ini sudah dikonfirmasi. Muat ulang untuk melihat masa berlakunya.', 409);
@@ -175,7 +177,7 @@ exports.konfirmasi = aman(async (req, res) => {
     await sesi.withTransaction(async () => {
       berubah = await Subscription.findOneAndUpdate(
         { _id: sub._id, status: sub.status, expiredAt: sub.expiredAt || null },
-        { $set: { status: 'aktif', expiredAt: sampai, harga: hargaPerBulan } }, { new: true, session: sesi });
+        { $set: { status: 'aktif', expiredAt: sampai, harga } }, { new: true, session: sesi });
       if (!berubah) return;
       await Cabang.updateOne({ _id: sub.cabang._id }, { $set: { isActive: true } }, { session: sesi });
       await PembayaranLangganan.create([{
@@ -199,18 +201,19 @@ exports.jadikanGratis = aman(async (req, res) => {
 });
 
 exports.ambilHarga = aman(async (req, res) => {
-  const { hargaPerBulan, durasi } = await PengaturanPlatform.ambil();
-  res.json({ success: true, data: { hargaPerBulan, durasi } });
+  const { hargaPerBulan, hargaPertama, hargaTambahan, durasi } = await PengaturanPlatform.ambil();
+  res.json({ success: true, data: { hargaPerBulan, hargaPertama, hargaTambahan, durasi } });
 });
 
 exports.simpanHarga = aman(async (req, res) => {
-  const hargaPerBulan = Number(req.body.hargaPerBulan);
-  if (!Number.isInteger(hargaPerBulan) || hargaPerBulan < 1000 || hargaPerBulan > 10000000) return tolak(res, 'Harga per bulan minimal Rp 1.000');
+  const lama = await PengaturanPlatform.ambil();
+  const [hargaPerBulan, hargaPertama, hargaTambahan] = ['hargaPerBulan', 'hargaPertama', 'hargaTambahan'].map(k => Number(req.body[k] ?? lama[k]));
+  if (![hargaPerBulan, hargaPertama, hargaTambahan].every(h => Number.isInteger(h) && h >= 1000 && h <= 10000000)) return tolak(res, 'Harga per bulan minimal Rp 1.000');
   const durasi = [...new Set((Array.isArray(req.body.durasi) ? req.body.durasi : []).map(Number))].sort((a, b) => a - b);
   if (!durasi.length || durasi.length > 6 || !durasi.every(n => Number.isInteger(n) && n >= 1 && n <= 24)) return tolak(res, 'Isi 1 sampai 6 pilihan lama langganan, masing-masing 1 sampai 24 bulan');
-  await PengaturanPlatform.updateOne({ _id: 'platform' }, { $set: { hargaPerBulan, durasi } }, { upsert: true });
-  await catatAktivitas(req.user, `Harga langganan diubah menjadi ${rupiah(hargaPerBulan)} per bulan`);
-  res.json({ success: true, data: { hargaPerBulan, durasi } });
+  await PengaturanPlatform.updateOne({ _id: 'platform' }, { $set: { hargaPerBulan, hargaPertama, hargaTambahan, durasi } }, { upsert: true });
+  await catatAktivitas(req.user, `Harga langganan diubah: cabang pertama ${rupiah(hargaPertama)}, cabang tambahan ${rupiah(hargaTambahan)}, toko lama ${rupiah(hargaPerBulan)} per bulan`);
+  res.json({ success: true, data: { hargaPerBulan, hargaPertama, hargaTambahan, durasi } });
 });
 
 exports.kapasitas = aman(async (req, res) => { res.json({ success: true, data: await ukur() }); });

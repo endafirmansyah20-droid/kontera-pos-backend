@@ -3,6 +3,7 @@ const User         = require('../models/User');
 const Cabang       = require('../models/Cabang');
 const Subscription = require('../models/Subscription');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
+const { MASA_COBA, hargaUntuk, masaCoba } = require('../utils/tarif');
 const jwt          = require('jsonwebtoken');
 const { hitungModalCabang, tanggalWIB } = require('../utils/modalHarian');
 
@@ -66,19 +67,22 @@ exports.register = async (req, res) => {
     owner.cabang = cabang._id;
     await owner.save();
 
-    // Buat subscription gratis untuk cabang pertama
+    // Cabang pertama gratis 30 hari, sesudahnya berbayar
+    const { hargaPertama } = await PengaturanPlatform.ambil();
     await Subscription.create({
       owner: owner._id,
       cabang: cabang._id,
       status: 'gratis',
-      expiredAt: null,
+      jenis: 'pertama',
+      expiredAt: new Date(Date.now() + MASA_COBA * 86400000),
+      harga: hargaPertama,
     });
 
     const token = jwt.sign({ id: owner._id }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE });
 
     res.status(201).json({
       success: true,
-      message: 'Registrasi berhasil! Cabang pertama gratis.',
+      message: `Registrasi berhasil! Gratis ${MASA_COBA} hari pertama.`,
       token,
       user: owner,
     });
@@ -98,7 +102,9 @@ exports.getDashboard = async (req, res) => {
     const cabangIds = cabangs.map(c => c._id);
 
     // Ambil semua subscription
-    const subs = await Subscription.find({ owner: owner._id }).populate('cabang', 'nama kode isActive');
+    const tarif = await PengaturanPlatform.ambil();
+    const subs = (await Subscription.find({ owner: owner._id }).populate('cabang', 'nama kode isActive').lean())
+      .map(s => ({ ...s, harga: hargaUntuk(s, tarif), masaCoba: masaCoba(s) }));
 
     const totalCabang  = cabangs.length;
     const cabangAktif  = subs.filter(s => ['aktif', 'gratis'].includes(s.status)).length;
@@ -112,7 +118,8 @@ exports.getDashboard = async (req, res) => {
         cabangAktif,
         sisaSlot,
         maxCabang: MAX_CABANG,
-        hargaPerCabang: (await PengaturanPlatform.ambil()).hargaPerBulan,
+        hargaPerCabang: tarif.hargaTambahan, // harga menambah cabang
+        hargaPertama: tarif.hargaPertama,
         rekening: REKENING,
         subscriptions: subs,
       }
@@ -150,12 +157,13 @@ exports.requestTambahCabang = async (req, res) => {
       createdBy: owner._id,
     });
 
-    const { hargaPerBulan } = await PengaturanPlatform.ambil();
+    const { hargaTambahan } = await PengaturanPlatform.ambil();
     const sub = await Subscription.create({
       owner: owner._id,
       cabang: cabang._id,
       status: 'nonaktif', // tunggu konfirmasi bayar
-      harga: hargaPerBulan,
+      jenis: 'tambahan',
+      harga: hargaTambahan,
     });
 
     res.json({
@@ -164,9 +172,9 @@ exports.requestTambahCabang = async (req, res) => {
       data: {
         cabang,
         subscription: sub,
-        tagihan: hargaPerBulan,
+        tagihan: hargaTambahan,
         rekening: REKENING,
-        instruksi: `Transfer Rp ${hargaPerBulan.toLocaleString('id-ID')} ke salah satu rekening di atas. Konfirmasi via WhatsApp dengan bukti transfer.`,
+        instruksi: `Transfer Rp ${hargaTambahan.toLocaleString('id-ID')} ke salah satu rekening di atas. Konfirmasi via WhatsApp dengan bukti transfer.`,
       }
     });
   } catch (err) {
@@ -679,7 +687,7 @@ exports.getCabangSummary = async (req, res) => {
         }},
         { $sort: { '_id.tanggal': 1 } }
       ]),
-      Subscription.find({ owner: owner._id }).select('cabang status expiredAt harga').lean(),
+      Subscription.find({ owner: owner._id }).select('cabang status expiredAt harga jenis').lean(),
     ]);
 
     // Lookup { cabangId → { tanggal → row } }
@@ -690,6 +698,7 @@ exports.getCabangSummary = async (req, res) => {
       sparklineByCabang.get(cid)[row._id.tanggal] = row;
     }
 
+    const tarif = await PengaturanPlatform.ambil();
     const subsByCabang = new Map(subs.map(s => [String(s.cabang), s]));
 
     const yesterdayKey = sparklineDates[sparklineDates.length - 2];
@@ -713,13 +722,14 @@ exports.getCabangSummary = async (req, res) => {
       };
 
       const sub = subsByCabang.get(String(c._id));
-      const hariTersisa = (!sub || sub.status === 'gratis' || !sub.expiredAt)
+      const hariTersisa = (!sub || (sub.status === 'gratis' && !masaCoba(sub)) || !sub.expiredAt)
         ? null
         : Math.ceil((new Date(sub.expiredAt) - now) / 86400000);
       const subscription = sub ? {
         status: sub.status,
         expiredAt: sub.expiredAt,
-        harga: sub.harga,
+        harga: hargaUntuk(sub, tarif),
+        masaCoba: masaCoba(sub),
         hariTersisa,
       } : null;
 
@@ -1983,9 +1993,9 @@ exports.getOwnerNotifications = async (req, res) => {
       Subscription.find({
         owner: owner._id,
         cabang: { $in: cabangIds },
-        status: { $ne: 'gratis' },
+        $or: [{ status: { $ne: 'gratis' } }, { jenis: 'pertama' }], // termasuk masa gratis 30 hari
         expiredAt: { $ne: null, $lte: new Date(now.getTime() + 7 * 86400000) },
-      }).select('cabang status expiredAt').lean(),
+      }).select('cabang status expiredAt jenis').lean(),
 
       // (b) Stok menipis — lintas semua cabang owner
       Product.find({
@@ -2116,6 +2126,10 @@ exports.getOwnerNotifications = async (req, res) => {
         message = `Sisa ${hariTersisa} hari. Segera lakukan pembayaran perpanjangan.`;
       } else {
         message = `Sisa ${hariTersisa} hari sebelum expired.`;
+      }
+      if (masaCoba(s)) {
+        title = `Masa gratis "${cNama}" ${hariTersisa <= 0 ? 'sudah habis' : 'hampir habis'}`;
+        message = `${hariTersisa <= 0 ? '' : `Sisa ${hariTersisa} hari. `}Untuk lanjut, buka menu Cabang lalu lakukan pembayaran.`;
       }
       items.push({
         id: `sub-${s.cabang}`,

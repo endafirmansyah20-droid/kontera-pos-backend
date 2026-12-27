@@ -2,6 +2,7 @@ const jwt      = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User     = require('../models/User');
 const Cabang   = require('../models/Cabang');
+const { catatVersi } = require('../utils/versi');
 
 exports.protect = async (req, res, next) => {
   let token;
@@ -20,6 +21,7 @@ exports.protect = async (req, res, next) => {
     if (Date.now() - (req.user.terakhirAktif || 0) > 3600000) {
       User.updateOne({ _id: req.user._id }, { $set: { terakhirAktif: new Date() } }, { timestamps: false }).catch(() => {});
     }
+    catatVersi(req);
     next();
   } catch (err) {
     return res.status(401).json({ success: false, message: 'Token tidak valid' });

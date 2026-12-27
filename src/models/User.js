@@ -20,7 +20,12 @@ const userSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
   lastLogin:{ type: Date },
   sesiSejak:{ type: Date }, // login sebelum waktu ini ditolak (diisi saat reset password lewat email)
-  terakhirAktif: { type: Date } // terakhir memakai aplikasi, dicatat paling sering sejam sekali
+  terakhirAktif: { type: Date }, // terakhir memakai aplikasi, dicatat paling sering sejam sekali
+  // Versi aplikasi yang terakhir dipakai, per jenis. nomor kosong = versi lama yang belum mengirim nomornya.
+  versi: {
+    apk: { nomor: String, pada: Date },
+    web: { nomor: String, pada: Date },
+  }
 }, { timestamps: true });
 
 userSchema.pre('save', async function(next) {

@@ -1,5 +1,6 @@
 const mongoose     = require('mongoose');
 const User         = require('../models/User');
+const { versiTerbaru, ringkasVersi } = require('../utils/versi');
 const Cabang       = require('../models/Cabang');
 const Subscription = require('../models/Subscription');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
@@ -240,8 +241,11 @@ exports.getUsers = async (req, res) => {
       cabangFilter = { $in: cabangIds };
     }
 
-    const users = await User.find({ cabang: cabangFilter, role: { $in: ['admin','karyawan'] } }).populate('cabang','nama kode').sort('-createdAt');
-    res.json({ success: true, data: users });
+    const [users, terbaru] = await Promise.all([
+      User.find({ cabang: cabangFilter, role: { $in: ['admin','karyawan'] } }).populate('cabang','nama kode').sort('-createdAt'),
+      versiTerbaru(),
+    ]);
+    res.json({ success: true, data: users.map(u => ({ ...u.toJSON(), versiAplikasi: ringkasVersi(u.versi, terbaru) })) });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 

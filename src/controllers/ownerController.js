@@ -2146,20 +2146,50 @@ exports.getOwnerNotifications = async (req, res) => {
     // supaya yang sudah dibaca tidak dianggap baru lagi. Jangan pakai `now` atau
     // Product.updatedAt (kapan produk terakhir diedit).
     const sejak = await sejakMenipis(lowStock);
+    const riwayat = await require('../models/RiwayatNotifStok')
+      .find({ owner: owner._id, cabang: { $in: cabangIds }, createdAt: { $gte: sevenDaysAgo } }).sort({ createdAt: -1 }).limit(50).lean();
+    // Angka di jendela HP adalah sisa saat dikirim. Kalau sesudahnya terjual lagi, beda angkanya dijelaskan.
+    const kabarHP = new Map(); // idProduk → kabar terakhir ke HP
+    for (const r of riwayat) for (const p of r.produk) {
+      if (!kabarHP.has(String(p._id))) kabarHP.set(String(p._id), { sisa: p.sisa, pada: r.createdAt });
+    }
+    const catatanHP = (p) => {
+      const k = kabarHP.get(String(p._id));
+      if (k?.sisa == null || k.sisa === p.stock) return '';
+      const pada = new Date(k.pada).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      return ` Saat dikabarkan ke HP (${pada}) sisanya ${k.sisa}.`;
+    };
     for (const p of lowStock) {
       items.push({
         id: `stock-${p._id}`,
         type: 'low_stock',
         severity: p.stock === 0 ? 'danger' : 'warning',
-        title: `Stok menipis: ${p.name}`,
-        message: p.stock === 0
+        title: `Stok ${p.stock === 0 ? 'habis' : 'menipis'}: ${p.name}`,
+        message: (p.stock === 0
           ? `Stok habis (0). Minimum: ${p.minStock}. Segera lakukan pembelian.`
-          : `Sisa ${p.stock} ${p.minStock ? `(min ${p.minStock})` : ''}. Perlu restock.`,
+          : `Sisa ${p.stock} ${p.minStock ? `(min ${p.minStock})` : ''}. Perlu restock.`) + catatanHP(p),
         meta: {
           cabangId: p.cabang, cabangNama: cabangName(p.cabang),
           productId: p._id, code: p.code, stock: p.stock, minStock: p.minStock,
         },
         createdAt: sejak.get(String(p._id)),
+      });
+    }
+
+    // Sudah dikabarkan ke HP, tetapi sekarang tidak menipis lagi: tetap dicatat 7 hari supaya
+    // yang muncul di jendela HP selalu bisa dilihat di sini.
+    const masihMenipis = new Set(lowStock.map(p => String(p._id)));
+    for (const r of riwayat) {
+      const nama = r.produk.filter(p => !masihMenipis.has(String(p._id))).map(p => p.nama);
+      if (!nama.length) continue;
+      items.push({
+        id: `riwayat-stok-${r._id}`,
+        type: 'low_stock',
+        severity: 'info',
+        title: nama.length === 1 ? `Stok sempat ${r.keadaan}: ${nama[0]}` : `${nama.length} barang sempat ${r.keadaan}`,
+        message: `${nama.length > 1 ? `${nama.slice(0, 5).join(', ')}${nama.length > 5 ? `, dan ${nama.length - 5} lainnya` : ''}. ` : ''}Sekarang sudah tidak ${r.keadaan}.`,
+        meta: { cabangId: r.cabang, cabangNama: cabangName(r.cabang) },
+        createdAt: r.createdAt,
       });
     }
 

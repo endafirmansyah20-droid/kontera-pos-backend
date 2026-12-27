@@ -3,6 +3,7 @@ const Product        = require('../models/Product');
 const User           = require('../models/User');
 const PantauStok     = require('../models/PantauStok');
 const PerangkatNotif = require('../models/PerangkatNotif');
+const RiwayatNotifStok = require('../models/RiwayatNotifStok');
 const { LOKASI_KUNCI, bacaKunci, buatPengirim } = require('./kirimNotif');
 const { batasMin } = require('./sejakMenipis');
 
@@ -22,8 +23,10 @@ function susunPesan(cabang, nama, keadaan) {
 
 // true = selesai (terkirim, atau memang tidak ada HP yang bisa dikirimi).
 // false = gangguan sementara, dicoba lagi di pemeriksaan berikutnya.
-async function kirimKeOwner(ownerId, pesan, kirim) {
-  const owner = await User.findOne({ _id: ownerId, role: 'owner', isActive: true }).select('_id').lean();
+async function kirimKeOwner(cabang, produk, keadaan, kirim) {
+  const nama  = produk.map(p => (keadaan === 'habis' ? p.name : `${p.name} (sisa ${p.stock})`));
+  const pesan = susunPesan(cabang, nama, keadaan);
+  const owner = await User.findOne({ _id: cabang.owner, role: 'owner', isActive: true }).select('_id').lean();
   if (!owner) return true;
   const perangkat = await PerangkatNotif.find({ user: owner._id }).select('token').lean();
   const hasil = await Promise.all(perangkat.map(async p => {
@@ -31,7 +34,13 @@ async function kirimKeOwner(ownerId, pesan, kirim) {
     if (h === 'token_mati') await PerangkatNotif.deleteOne({ _id: p._id });
     return h;
   }));
-  return hasil.includes('terkirim') || !hasil.includes('coba_lagi');
+  if (hasil.includes('terkirim')) {
+    // Gagal mencatat tidak boleh membuat notifikasi yang sama dikirim ulang.
+    await RiwayatNotifStok.create({ owner: owner._id, cabang: cabang._id, keadaan, produk: produk.map(p => ({ _id: p._id, nama: p.name, sisa: p.stock })) })
+      .catch(err => console.error('[notif-stok] gagal mencatat riwayat:', err.message));
+    return true;
+  }
+  return !hasil.includes('coba_lagi');
 }
 
 async function periksaCabang(cabang, kirim) {
@@ -50,10 +59,10 @@ async function periksaCabang(cabang, kirim) {
   const baruMenipis = produk.filter(p => p.stock > 0 && p.stock <= batasMin(p) && duluAman.has(String(p._id)));
   const aman        = produk.filter(p => p.stock > 0 && p.stock > batasMin(p)).map(p => String(p._id));
 
-  if (baruHabis.length && !(await kirimKeOwner(cabang.owner, susunPesan(cabang, baruHabis.map(p => p.name), 'habis'), kirim))) {
+  if (baruHabis.length && !(await kirimKeOwner(cabang, baruHabis, 'habis', kirim))) {
     berstok.push(...baruHabis.map(p => String(p._id)));
   }
-  if (baruMenipis.length && !(await kirimKeOwner(cabang.owner, susunPesan(cabang, baruMenipis.map(p => `${p.name} (sisa ${p.stock})`), 'menipis'), kirim))) {
+  if (baruMenipis.length && !(await kirimKeOwner(cabang, baruMenipis, 'menipis', kirim))) {
     aman.push(...baruMenipis.map(p => String(p._id)));
   }
   const beda = (baru, set) => baru.length !== set.size || baru.some(id => !set.has(id));

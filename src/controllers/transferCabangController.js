@@ -234,6 +234,7 @@ exports.terima = jalan(async (req, res) => {
       const b = ada ? await Product.findById(ada._id).session(session)
         : new Product({ ...item.salinan, code: item.kode, name: item.nama, type: 'fisik', stock: 0, cabang: t.ke });
       sampai.forEach(x => b.stockBatches.push({ quantity: x.jumlah, remainingQty: x.jumlah, purchasePrice: x.modal || 0, receivedDate: new Date(), expiryDate: x.expiryDate || null, notes: `Transfer dari ${t.dariNama}` }));
+      if (!b.purchasePrice) b.purchasePrice = sampai[sampai.length - 1]?.modal || 0; // modal yang tampil di halaman Stok
       b.stock = (b.stock || 0) + n;
       b.isActive = true;
       await b.save({ session });

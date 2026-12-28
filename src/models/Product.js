@@ -16,7 +16,7 @@ const productSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true },
   category: {
     type: String,
-    enum: ['pulsa', 'kartu_perdana', 'voucher_data', 'aksesoris', 'paket_data', 'token_listrik', 'ewallet', 'game', 'parfum', 'sparepart', 'lainnya'],
+    maxlength: 30, // kategori bawaan atau buatan owner; diperiksa kategoriSah di utils/kategoriProduk.js
     required: true
   },
   type: { type: String, enum: ['fisik', 'digital', 'jasa'], default: 'fisik' },

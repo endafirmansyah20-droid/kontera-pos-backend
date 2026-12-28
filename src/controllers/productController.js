@@ -2,6 +2,10 @@ const mongoose = require('mongoose');
 const Product = require('../models/Product');
 const Cabang = require('../models/Cabang');
 const { StockLog } = require('../models/index');
+const KategoriProduk = require('../models/KategoriProduk');
+const { kategoriSah, kunciKategori } = require('../utils/kategoriProduk');
+
+const KATEGORI_SALAH = 'Kategori tidak ada di daftar. Pilih kategori lain.';
 
 exports.getProducts = async (req, res) => {
   try {
@@ -59,14 +63,24 @@ exports.getProductByCode = async (req, res) => {
 
 exports.createProduct = async (req, res) => {
   try {
-    const { code, name, category, type, sellPrice, hargaGrosir, purchasePrice, stock, minStock, provider, denomination, description, unit } = req.body;
+    const { code, name, category, type, sellPrice, hargaGrosir, purchasePrice, stock, minStock, provider, denomination, description, unit, pointValue } = req.body;
 
     const cabangQ = req.cabangFilter || {}; const existing = await Product.findOne({ code: code.toUpperCase(), ...cabangQ });
     if (existing) return res.status(400).json({ success: false, message: 'Kode produk sudah digunakan' });
 
+    const kategori = await kategoriSah(req.user, category, type || 'fisik');
+    if (!kategori) return res.status(400).json({ success: false, message: KATEGORI_SALAH });
+
+    // Dulu stok tanpa modal dibuang diam-diam, jadi produknya masuk dengan stok 0
+    const stokAwal = type === 'fisik' ? Number(stock) || 0 : 0;
+    const modal = Number(purchasePrice) || 0;
+    if (stokAwal < 0 || !Number.isInteger(stokAwal)) return res.status(400).json({ success: false, message: 'Stok awal harus angka bulat' });
+    if (stokAwal && modal <= 0) return res.status(400).json({ success: false, message: 'Isi harga modal dulu, karena stok awalnya diisi' });
+
     const productData = {
-      code: code.toUpperCase(), name, category, type, sellPrice, minStock,
+      code: code.toUpperCase(), name, category: kategori, type, sellPrice, minStock,
       provider, denomination, description, unit,
+      pointValue: Math.max(0, Math.round(Number(pointValue) || 0)),
       cabang: req.user.role !== 'superadmin' ? req.user.cabang?._id : null,
     };
 
@@ -75,19 +89,20 @@ exports.createProduct = async (req, res) => {
       productData.hargaGrosir = Number(hargaGrosir) || 0;
     }
 
-    if (type === 'fisik' && stock > 0 && purchasePrice) {
-      productData.stock = stock;
-      productData.stockBatches = [{ quantity: stock, remainingQty: stock, purchasePrice }];
+    if (type === 'fisik' && modal > 0) productData.purchasePrice = modal; // modal terakhir, yang tampil di halaman Stok
+    if (stokAwal) {
+      productData.stock = stokAwal;
+      productData.stockBatches = [{ quantity: stokAwal, remainingQty: stokAwal, purchasePrice: modal }];
     } else if (type === 'digital') {
       productData.purchasePrice = purchasePrice;
     }
 
     const product = await Product.create(productData);
 
-    if (type === 'fisik' && stock > 0) {
+    if (stokAwal) {
       await StockLog.create({
         product: product._id, productCode: product.code, productName: product.name,
-        type: 'masuk', quantity: stock, purchasePrice, notes: 'Stok awal', createdBy: req.user._id
+        type: 'masuk', quantity: stokAwal, purchasePrice: modal, notes: 'Stok awal', createdBy: req.user._id
       });
     }
 
@@ -154,6 +169,86 @@ exports.importProducts = async (req, res) => {
   }
 };
 
+// Owner: produk dari file Excel (dibaca di aplikasi, dikirim bertahap paling banyak 200 baris).
+// Yang sudah ada dilewati, jadi mengirim ulang file yang sama tidak menggandakan stok.
+// Seperti "Stok awal" saat menambah produk, saldo dan kas tidak berubah.
+const KATEGORI_FISIK = ['kartu_perdana', 'voucher_data', 'aksesoris', 'parfum', 'sparepart', 'lainnya'];
+const rapikanNama = (n) => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const bulat = (n, min, maks) => Number.isInteger(n) && n >= min && n <= maks;
+
+exports.importExcel = async (req, res) => {
+  const { items } = req.body;
+  if (!Array.isArray(items) || !items.length || items.length > 200) {
+    return res.status(400).json({ success: false, message: 'Kirim 1 sampai 200 produk' });
+  }
+  const salah = items.findIndex(i => !i
+    || typeof i.nama !== 'string' || !i.nama.trim() || i.nama.length > 150
+    || typeof i.kode !== 'string' || i.kode.length > 50
+    || typeof i.kategori !== 'string'
+    || !bulat(i.jual, 1, 1e9) || !bulat(i.modal, 0, 1e9) || !bulat(i.grosir, 0, 1e9)
+    || !bulat(i.stok, 0, 1e5) || !bulat(i.minStok, 0, 1e5)
+    || (i.stok > 0 && !i.modal)); // tanpa modal, laba penjualannya salah
+  if (salah >= 0) {
+    return res.status(400).json({ success: false, message: `Data produk ke-${salah + 1} belum benar. Periksa lagi filenya.` });
+  }
+  const cabang = req.user.cabang._id;
+  const tujuan = String(cabang);
+  if (sedangImpor.has(tujuan)) {
+    return res.status(409).json({ success: false, message: 'Impor ke cabang ini masih berjalan, tunggu sebentar' });
+  }
+  sedangImpor.add(tujuan);
+  let session;
+  try {
+    const ada = await Product.find({ cabang }).select('code name').lean();
+    const sendiri = new Map((await KategoriProduk.find({ owner: req.user._id }).lean()).map(k => [k.kunci, k.nama]));
+    const kategori = (k) => (KATEGORI_FISIK.includes(k) ? k : sendiri.get(kunciKategori(k)));
+    const asing = items.find(i => !kategori(i.kategori));
+    if (asing) return res.status(400).json({ success: false, message: `Kategori "${asing.kategori.slice(0, 30)}" tidak ada di daftar` });
+    const kode = new Set(ada.map(p => rapikanKode(p.code)));
+    const nama = new Set(ada.map(p => rapikanNama(p.name)));
+    // Kode dari file dipesan dulu supaya kode otomatis tidak memakainya
+    const dariFile = new Set(items.map(i => rapikanKode(i.kode)));
+    let urut = 0;
+    const kodeOtomatis = () => {
+      let k;
+      do { urut++; k = `BRG${String(urut).padStart(4, '0')}`; } while (kode.has(k) || dariFile.has(k));
+      return k;
+    };
+    const baru = [], log = [];
+    let dilewati = 0;
+    for (const i of items) {
+      const k = rapikanKode(i.kode);
+      if (k ? kode.has(k) : nama.has(rapikanNama(i.nama))) { dilewati++; continue; }
+      const p = new Product({
+        code: k || kodeOtomatis(), name: i.nama.trim().replace(/\s+/g, ' '), category: kategori(i.kategori), type: 'fisik',
+        sellPrice: i.jual, hargaGrosir: i.grosir, minStock: i.minStok, cabang, stock: i.stok,
+        purchasePrice: i.modal, // modal terakhir, yang tampil di halaman Stok
+        stockBatches: i.stok ? [{ quantity: i.stok, remainingQty: i.stok, purchasePrice: i.modal }] : [],
+      });
+      kode.add(p.code);
+      nama.add(rapikanNama(p.name));
+      baru.push(p);
+      if (i.stok) log.push({
+        product: p._id, productCode: p.code, productName: p.name, type: 'masuk',
+        quantity: i.stok, purchasePrice: i.modal, notes: 'Stok awal dari Excel', createdBy: req.user._id,
+      });
+    }
+    if (baru.length) {
+      session = await mongoose.startSession();
+      await session.withTransaction(async () => {
+        await Product.insertMany(baru, { session });
+        if (log.length) await StockLog.insertMany(log, { session });
+      });
+    }
+    res.status(201).json({ success: true, data: { diimpor: baru.length, dilewati } });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  } finally {
+    sedangImpor.delete(tujuan);
+    if (session) session.endSession();
+  }
+};
+
 exports.updateProduct = async (req, res) => {
   try {
     const product = await Product.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
@@ -166,6 +261,13 @@ exports.updateProduct = async (req, res) => {
     fields.forEach(f => {
       if (req.body[f] !== undefined) product[f] = req.body[f];
     });
+
+    // Kategori lama yang tidak diganti tetap boleh disimpan
+    if (product.isModified('category') || product.isModified('type')) {
+      const kategori = await kategoriSah(req.user, product.category, product.type);
+      if (!kategori) return res.status(400).json({ success: false, message: KATEGORI_SALAH });
+      product.category = kategori;
+    }
 
     // purchasePrice hanya untuk digital & jasa
     if (req.body.purchasePrice !== undefined && product.type !== 'fisik') {

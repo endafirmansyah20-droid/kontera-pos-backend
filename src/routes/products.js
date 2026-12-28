@@ -13,6 +13,7 @@ router.get('/harga-rugi', adminOnly, ctrl.getHargaRugi);
 router.get('/by-code/:code', ctrl.getProductByCode);
 router.post('/', adminAtauOwnerCabang, ctrl.createProduct);
 router.post('/import', ownerStrict, adminAtauOwnerCabang, ctrl.importProducts);
+router.post('/import-excel', ownerStrict, adminAtauOwnerCabang, ctrl.importExcel);
 router.put('/:id', adminAtauOwnerCabang, ctrl.updateProduct);
 router.delete('/:id', adminAtauOwnerCabang, ctrl.deleteProduct);
 router.post('/:id/add-stock', adminAtauOwnerCabang, ctrl.addStock);

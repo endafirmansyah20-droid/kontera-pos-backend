@@ -958,6 +958,12 @@ exports.getPenjualanAnalytics = async (req, res) => {
     }
     const endDate = dayEnd;
 
+    // Periode sebelumnya: mundur sepanjang ?range, berhenti di jam yang sama dengan sekarang.
+    // Tanpa batas jam, hari ini yang belum selesai selalu kalah dari kemarin yang penuh.
+    const jumlahHari = range === 'today' ? 1 : Number(range);
+    const prevStart = new Date(startDate); prevStart.setDate(prevStart.getDate() - jumlahHari);
+    const prevEnd   = new Date(now);       prevEnd.setDate(prevEnd.getDate() - jumlahHari);
+
     // Window FIXED: minggu ini (7 hari terakhir, konsisten dgn sparkline getCabangSummary)
     const thisWeekStart = new Date(now); thisWeekStart.setDate(now.getDate() - 6); thisWeekStart.setHours(0, 0, 0, 0);
     const thisWeekEnd   = dayEnd;
@@ -1073,6 +1079,7 @@ exports.getPenjualanAnalytics = async (req, res) => {
       trendHarian,
       fisikRaw, digitalRaw, kategoriRaw,
       thisWeek, lastWeek,
+      periodeIni, periodeLalu,
       peakHoursRaw,
       metodeGlobalRaw, metodePerCabangRaw,
       voidTotal, voidPerCabangRaw, voidTopReasonsRaw
@@ -1083,6 +1090,8 @@ exports.getPenjualanAnalytics = async (req, res) => {
       Transaction.aggregate(topKategoriPipeline),
       weekAgg(thisWeekStart, thisWeekEnd),
       weekAgg(lastWeekStart, lastWeekEnd),
+      weekAgg(startDate, endDate),
+      weekAgg(prevStart, prevEnd),
       Transaction.aggregate(peakHoursPipeline),
       Transaction.aggregate(metodeGlobalPipeline),
       Transaction.aggregate(metodePerCabangPipeline),
@@ -1166,6 +1175,11 @@ exports.getPenjualanAnalytics = async (req, res) => {
         kategori:      mapKategori(kategoriRaw)
       },
       trendHarian,
+      // Mengikuti ?range. comparePeriode (selalu 7 hari) tetap ada untuk APK versi lama.
+      periode: {
+        sekarang:   shapeWeek(periodeIni),
+        sebelumnya: shapeWeek(periodeLalu)
+      },
       comparePeriode: {
         thisWeek: shapeWeek(thisWeek),
         lastWeek: shapeWeek(lastWeek)

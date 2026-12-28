@@ -6,9 +6,10 @@ const schema = new mongoose.Schema({
   owner:        { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   namaOwner:    { type: String, default: '' },
   orderId:      { type: String, required: true, unique: true },
+  trxId:        { type: String, default: '' },     // nomor transaksi di iPaymu
   status:       { type: String, enum: ['membuat', 'menunggu', 'lunas', 'periksa', 'ditangani', 'kedaluwarsa', 'gagal'], default: 'membuat' },
   terbuka:      { type: Boolean, default: true },  // hanya boleh satu per owner
-  tuntas:       { type: Boolean, default: false }, // Midtrans sudah memberi jawaban akhir, tidak perlu ditanya lagi
+  tuntas:       { type: Boolean, default: false }, // iPaymu sudah memberi jawaban akhir, tidak perlu ditanya lagi
   // Tagihan yang dilihat owner saat QR dibuat.
   kode:         { type: String, required: true },
   dihitungPada: { type: Date, required: true },

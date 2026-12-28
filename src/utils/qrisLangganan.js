@@ -4,14 +4,14 @@ const PembayaranQris = require('../models/PembayaranQris');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
 const AktivitasSuperadmin = require('../models/AktivitasSuperadmin');
 const User = require('../models/User');
-const midtrans = require('./midtrans');
+const ipaymu = require('./ipaymu');
 const kabariSuperadmin = require('./kabariSuperadmin');
 const { hitungTagihan } = require('./tagihan');
 const { langgananPemilik, perpanjang } = require('./bayarLangganan');
 
 const MENIT = 60000;
-const UMUR_QR = 15;              // menit
-const JEDA_TANYA = 8000;         // paling cepat menanyakan QR yang sama ke Midtrans
+const UMUR_QR = 15;              // menit, bisa lebih pendek kalau iPaymu membatasi
+const JEDA_TANYA = 8000;         // paling cepat menanyakan QR yang sama ke iPaymu
 const JEDA_SAPU = 5 * MENIT;
 const SELESAI = ['lunas', 'periksa', 'ditangani'];
 const rupiah = (n) => `Rp ${Number(n).toLocaleString('id-ID')}`;
@@ -51,29 +51,23 @@ async function terimaUang(id, { cocok, dibayarPada }) {
   kabariSuperadmin(hasil.jadi ? 'Pembayaran langganan masuk' : 'Pembayaran perlu diperiksa', teks, 'langganan');
 }
 
-// Menanyakan keadaan sebenarnya ke Midtrans. Isi kabar yang dikirim ke server tidak pernah dipercaya begitu saja.
+// Menanyakan keadaan sebenarnya ke iPaymu. Isi kabar yang dikirim ke server tidak pernah dipercaya begitu saja.
 async function periksa(q) {
   if (q.tuntas) return q;
   await PembayaranQris.updateOne({ _id: q._id }, { $set: { dicekPada: new Date() } });
-  const s = await midtrans.status(q.orderId);
+  const s = await ipaymu.status(q);
   const lewat = Date.now() - q.createdAt;
   const tutup = (status, tuntas) => PembayaranQris.updateOne({ _id: q._id, status: { $nin: SELESAI } }, { $set: { status, terbuka: false, tuntas } });
-  if (s.kode === 404) {
-    if (lewat > 60 * MENIT) await tutup('kedaluwarsa', true);
-  } else if (s.order_id === q.orderId) {
-    const st = s.transaction_status;
-    if (['settlement', 'capture'].includes(st) && (!s.fraud_status || s.fraud_status === 'accept')) {
-      const pada = new Date(`${String(s.settlement_time || '').replace(' ', 'T')}+07:00`);
-      await terimaUang(q._id, { cocok: Number(s.gross_amount) === q.jumlah && (!s.currency || s.currency === 'IDR'), dibayarPada: isNaN(pada) ? new Date() : pada });
-    } else if (st === 'expire') await tutup('kedaluwarsa', true);
-    else if (['cancel', 'deny', 'failure'].includes(st)) await tutup('gagal', true);
-  } else throw new Error(`jawaban status tidak dikenal (${s.kode})`);
+  if (s.keadaan === 'lunas') await terimaUang(q._id, { cocok: s.jumlah === q.jumlah, dibayarPada: s.dibayarPada });
+  else if (s.keadaan === 'kedaluwarsa' || s.keadaan === 'gagal') await tutup(s.keadaan, true);
+  else if (s.keadaan === 'tidakada' && lewat > 60 * MENIT) await tutup('kedaluwarsa', true);
   return PembayaranQris.findById(q._id).lean();
 }
 
-// QR lama dimatikan di Midtrans dulu, lalu ditanya lagi: bisa jadi baru saja dibayar.
+// QR lama tidak ditawarkan lagi, tapi ditanya dulu: bisa jadi baru saja dibayar.
+// iPaymu tidak punya cara mematikan QR, jadi tetap dipantau penyapu. Kalau masih dibayar juga,
+// uangnya tercatat dan ditandai untuk superadmin.
 async function hentikan(q) {
-  await midtrans.hentikan(q.orderId);
   const k = await periksa(q);
   if (!SELESAI.includes(k.status)) await PembayaranQris.updateOne({ _id: q._id, status: { $nin: SELESAI } }, { $set: { status: 'kedaluwarsa', terbuka: false } });
   return k;
@@ -106,7 +100,7 @@ async function ambilQris(owner) {
       });
     } catch (err) { if (err.code === 11000) { await tunda(300); continue; } throw err; }
     try {
-      const jadi = await midtrans.buatQris({ orderId: q.orderId, jumlah: q.jumlah, nama: `Langganan KonterA ${t.ditagih.length} cabang`, menit: UMUR_QR });
+      const jadi = await ipaymu.buatQris({ orderId: q.orderId, jumlah: q.jumlah, nama: `Langganan KonterA ${t.ditagih.length} cabang`, menit: UMUR_QR });
       return await PembayaranQris.findOneAndUpdate({ _id: q._id, status: 'membuat' }, { $set: { status: 'menunggu', ...jadi } }, { new: true }).lean()
         || await PembayaranQris.findById(q._id).lean();
     } catch (err) {
@@ -119,9 +113,9 @@ async function ambilQris(owner) {
 
 const perluDitanya = (q) => !q.tuntas && ['menunggu', 'kedaluwarsa'].includes(q.status) && Date.now() - (q.dicekPada || 0) > JEDA_TANYA;
 
-// Cadangan kalau kabar dari Midtrans tidak sampai.
+// Cadangan kalau kabar dari iPaymu tidak sampai.
 async function sapu() {
-  if (!midtrans.siap()) return;
+  if (!ipaymu.siap()) return;
   await PembayaranQris.updateMany({ tuntas: false, createdAt: { $lt: new Date(Date.now() - 3 * 1440 * MENIT) } }, { $set: { tuntas: true, terbuka: false } });
   const daftar = await PembayaranQris.find({ tuntas: false, createdAt: { $lt: new Date(Date.now() - MENIT) } }).sort('createdAt').limit(100).lean();
   for (const q of daftar) {

@@ -1,5 +1,5 @@
 const PembayaranQris = require('../models/PembayaranQris');
-const midtrans = require('../utils/midtrans');
+const ipaymu = require('../utils/ipaymu');
 const { ambilQris, periksa, perluDitanya } = require('../utils/qrisLangganan');
 
 const tolak = (res, message, kode = 400) => res.status(kode).json({ success: false, message });
@@ -10,7 +10,7 @@ const untukOwner = (q) => ({
 });
 
 exports.buat = async (req, res) => {
-  if (!midtrans.siap()) return tolak(res, 'QRIS belum tersedia. Silakan bayar lewat transfer bank.', 404);
+  if (!ipaymu.siap()) return tolak(res, 'QRIS belum tersedia. Silakan bayar lewat transfer bank.', 404);
   try {
     const q = await ambilQris(req.user);
     if (!q) return tolak(res, 'Tidak ada tagihan yang perlu dibayar');
@@ -32,15 +32,19 @@ exports.lihat = async (req, res) => {
   } catch (err) { console.error('[qris]', err.message); tolak(res, 'Terjadi gangguan di server', 500); }
 };
 
-// Dipanggil Midtrans tanpa login. Alamatnya sudah didaftarkan di dashboard Midtrans, jangan diganti.
-exports.kabarMidtrans = async (req, res) => {
-  if (!midtrans.tandaTanganCocok(req.body)) return tolak(res, 'Tanda tangan tidak cocok', 403);
+// Dipanggil iPaymu tanpa login. Isinya hanya dianggap pemberitahuan: lunas atau tidaknya selalu
+// ditanyakan ulang ke iPaymu, jadi kabar palsu tidak bisa memperpanjang langganan.
+exports.kabarIpaymu = async (req, res) => {
+  const { reference_id: orderId, trx_id: trxId, status_code: kode } = req.body || {};
   try {
-    const q = await PembayaranQris.findOne({ orderId: req.body.order_id }).lean();
-    if (q) await periksa(q);
+    const q = typeof orderId === 'string' && await PembayaranQris.findOne({ orderId }).lean();
+    if (q && q.trxId && q.trxId === String(trxId)) {
+      const k = await periksa(q);
+      if (Number(kode) === 1 && !k.tuntas) return tolak(res, 'Belum lunas di iPaymu, coba kirim lagi', 500);
+    }
     res.json({ success: true });
   } catch (err) {
     console.error('[qris] kabar gagal diproses:', err.message);
-    tolak(res, 'Coba kirim lagi', 500); // Midtrans akan mengulang
+    tolak(res, 'Coba kirim lagi', 500); // iPaymu akan mengulang
   }
 };

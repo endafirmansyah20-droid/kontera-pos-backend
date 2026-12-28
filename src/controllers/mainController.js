@@ -1,3 +1,4 @@
+const { awalHari } = require('../utils/waktu');
 const mongoose    = require('mongoose');
 const Transaction = require('../models/Transaction');
 const Product     = require('../models/Product');
@@ -204,7 +205,7 @@ exports.getFinance = async (req, res) => {
     const cabangQ = req.cabangFilter || {};
     let query = { ...cabangQ };
     if (type) query.type = type;
-    if (startDate || endDate) { query.date = {}; if (startDate) query.date.$gte = new Date(startDate); if (endDate) { const e=new Date(endDate); e.setHours(23,59,59); query.date.$lte=e; } }
+    if (startDate || endDate) { query.date = {}; if (startDate) query.date.$gte = awalHari(startDate); if (endDate) { const e=new Date(endDate); e.setHours(23,59,59); query.date.$lte=e; } }
     const skip = (page-1)*limit;
     const [records, total] = await Promise.all([Finance.find(query).sort({ date: -1, createdAt: -1 }).skip(skip).limit(Number(limit)), Finance.countDocuments(query)]);
     res.json({ success: true, data: records, total, pages: Math.ceil(total/limit) });
@@ -458,7 +459,7 @@ exports.getFinanceSummary = async (req, res) => {
     // Konsisten dengan serviceController.getSummary & endpoint report lain.
     const now = new Date();
     const dq = {};
-    dq.$gte = startDate ? new Date(startDate) : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    dq.$gte = startDate ? awalHari(startDate) : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
     if (endDate) { const e = new Date(endDate); e.setHours(23,59,59); dq.$lte = e; }
     else dq.$lte = new Date(now.getFullYear(), now.getMonth()+1, 0, 23, 59, 59, 999);
     const txQuery = { type: 'penjualan', isVoid: { $ne: true }, ...cabangQ, transactionDate: dq };
@@ -551,7 +552,9 @@ exports.updateSettings = async (req, res) => {
     if (!s) s = new Settings({ ...cabangFilter });
     if (cabangFilter.cabang && !s.cabang) s.cabang = cabangFilter.cabang;
     // Target tidak boleh ikut berubah lewat simpan pengaturan — hanya owner via endpoint target.
-    const { targetOmset, targetTransaksi, ...pengaturan } = req.body;
+    // Teks berjalan di kasir hanya diatur owner (menu Fitur & Izin). APK lama masih mengirimnya
+    // bersama pengaturan lain, jadi diabaikan supaya teks dari owner tidak tertimpa.
+    const { targetOmset, targetTransaksi, marqueeSettings, ...pengaturan } = req.body;
     Object.assign(s, pengaturan);
     await s.save();
     res.json({ success: true, data: s });
@@ -579,8 +582,8 @@ exports.getSalesReport = async (req, res) => {
     const { startDate, endDate, groupBy='day' } = req.query;
     const cabangQ = req.cabangFilter || {};
     let match = { type: 'penjualan', isVoid: { $ne: true }, ...cabangQ };
-    if (startDate||endDate) { match.transactionDate={}; if(startDate) match.transactionDate.$gte=new Date(startDate); if(endDate){const e=new Date(endDate);e.setHours(23,59,59);match.transactionDate.$lte=e;} }
-    const fmt = groupBy==='month' ? { $dateToString:{format:'%Y-%m',date:'$transactionDate'} } : { $dateToString:{format:'%Y-%m-%d',date:'$transactionDate'} };
+    if (startDate||endDate) { match.transactionDate={}; if(startDate) match.transactionDate.$gte=awalHari(startDate); if(endDate){const e=new Date(endDate);e.setHours(23,59,59);match.transactionDate.$lte=e;} }
+    const fmt = groupBy==='month' ? { $dateToString:{format:'%Y-%m',date:'$transactionDate',timezone:'Asia/Jakarta'} } : { $dateToString:{format:'%Y-%m-%d',date:'$transactionDate',timezone:'Asia/Jakarta'} };
     const [report, topProducts] = await Promise.all([
       Transaction.aggregate([{ $match: match },{ $group:{_id:fmt,totalRevenue:{$sum:'$total'},totalProfit:{$sum:'$totalProfit'},count:{$sum:1}}},{$sort:{_id:1}}]),
       Transaction.aggregate([{ $match: match },{$unwind:'$items'},{$group:{_id:'$items.productName',totalQty:{$sum:'$items.quantity'},totalRevenue:{$sum:'$items.subtotal'}}},{$sort:{totalRevenue:-1}},{$limit:10}])
@@ -606,7 +609,7 @@ exports.getMonthlyReport = async (req, res) => {
       { $match: txMatch },
       {
         $group: {
-          _id: { $month: '$transactionDate' },
+          _id: { $month: { date: '$transactionDate', timezone: 'Asia/Jakarta' } },
           omset:        { $sum: '$total' },
           labaKotor:    { $sum: '$totalProfit' },
           jumlahTx:     { $sum: 1 },
@@ -621,7 +624,7 @@ exports.getMonthlyReport = async (req, res) => {
       { $match: { ...fMatch, type: { $in: ['pemasukan', 'pengeluaran'] } } },
       {
         $group: {
-          _id: { bulan: { $month: '$date' }, type: '$type', category: '$category' },
+          _id: { bulan: { $month: { date: '$date', timezone: 'Asia/Jakarta' } }, type: '$type', category: '$category' },
           total: { $sum: '$amount' }
         }
       }
@@ -698,7 +701,7 @@ exports.getMonthlyDetail = async (req, res) => {
       Transaction.aggregate([
         { $match: txMatch },
         { $group: {
-          _id: { $dayOfMonth: '$transactionDate' },
+          _id: { $dayOfMonth: { date: '$transactionDate', timezone: 'Asia/Jakarta' } },
           omset:     { $sum: '$total' },
           laba:      { $sum: '$totalProfit' },
           jumlahTx:  { $sum: 1 },
@@ -826,12 +829,12 @@ async function buildMonthlyData(year, cabangFilter = {}) {
   const [txPerMonth, finPerMonth, settings] = await Promise.all([
     Transaction.aggregate([
       { $match: txMatch },
-      { $group: { _id: { $month: '$transactionDate' }, omset: { $sum: '$total' }, labaKotor: { $sum: '$totalProfit' }, jumlahTx: { $sum: 1 }, jumlahItem: { $sum: { $size: { $ifNull: ['$items', []] } } } } },
+      { $group: { _id: { $month: { date: '$transactionDate', timezone: 'Asia/Jakarta' } }, omset: { $sum: '$total' }, labaKotor: { $sum: '$totalProfit' }, jumlahTx: { $sum: 1 }, jumlahItem: { $sum: { $size: { $ifNull: ['$items', []] } } } } },
       { $sort: { _id: 1 } }
     ]),
     Finance.aggregate([
       { $match: { ...fMatch, ...cabangFilter, type: { $in: ['pemasukan', 'pengeluaran'] } } },
-      { $group: { _id: { bulan: { $month: '$date' }, type: '$type', category: '$category' }, total: { $sum: '$amount' } } }
+      { $group: { _id: { bulan: { $month: { date: '$date', timezone: 'Asia/Jakarta' } }, type: '$type', category: '$category' }, total: { $sum: '$amount' } } }
     ]),
     Settings.findOne(cabangFilter)
   ]);

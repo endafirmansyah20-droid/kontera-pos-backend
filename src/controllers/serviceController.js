@@ -1,3 +1,4 @@
+const { awalHari } = require('../utils/waktu');
 const mongoose           = require('mongoose');
 const ServiceTransaction = require('../models/ServiceTransaction');
 const ServiceFinance     = require('../models/ServiceFinance');
@@ -50,7 +51,7 @@ exports.getAll = async (req, res) => {
     }
     if (startDate || endDate) {
       query.receivedAt = {};
-      if (startDate) query.receivedAt.$gte = new Date(startDate);
+      if (startDate) query.receivedAt.$gte = awalHari(startDate);
       if (endDate)   { const e = new Date(endDate); e.setHours(23,59,59); query.receivedAt.$lte = e; }
     }
 
@@ -324,7 +325,7 @@ exports.getFinance = async (req, res) => {
     if (type) query.type = type;
     if (startDate || endDate) {
       query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate);
+      if (startDate) query.date.$gte = awalHari(startDate);
       if (endDate)   { const e = new Date(endDate); e.setHours(23,59,59); query.date.$lte = e; }
     } else {
       const now = new Date();
@@ -374,7 +375,7 @@ exports.getSummary = async (req, res) => {
     const now = new Date();
     const dateQ = {};
     // Default filter bulan ini jika tidak ada parameter tanggal
-    if (startDate) dateQ.$gte = new Date(startDate);
+    if (startDate) dateQ.$gte = awalHari(startDate);
     else dateQ.$gte = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
     if (endDate) { const e = new Date(endDate); e.setHours(23,59,59); dateQ.$lte = e; }
     else dateQ.$lte = new Date(now.getFullYear(), now.getMonth()+1, 0, 23, 59, 59, 999);

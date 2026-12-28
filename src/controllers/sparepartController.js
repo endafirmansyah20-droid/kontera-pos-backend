@@ -1,3 +1,4 @@
+const { awalHari } = require('../utils/waktu');
 const mongoose = require('mongoose');
 const SparePartStock = require('../models/SparePartStock');
 const SparePartLog   = require('../models/SparePartLog');
@@ -236,7 +237,7 @@ exports.getLogPembelian = async (req, res) => {
     }
     if (req.query.startDate || req.query.endDate) {
       query.createdAt = {};
-      if (req.query.startDate) query.createdAt.$gte = new Date(req.query.startDate);
+      if (req.query.startDate) query.createdAt.$gte = awalHari(req.query.startDate);
       if (req.query.endDate) {
         const e = new Date(req.query.endDate);
         e.setHours(23, 59, 59, 999);

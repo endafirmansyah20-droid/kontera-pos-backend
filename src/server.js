@@ -1,3 +1,7 @@
+// Hari dan bulan toko mengikuti WIB, sedangkan jam servernya UTC. Harus paling atas,
+// sebelum ada tanggal yang dihitung.
+process.env.TZ = 'Asia/Jakarta';
+
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');

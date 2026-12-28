@@ -1,3 +1,4 @@
+const { awalHari } = require('../utils/waktu');
 const mongoose = require('mongoose');
 const { tolak, PESAN_FITUR, PESAN_IZIN, hariWIB } = require('../utils/fitur');
 const Transaction = require('../models/Transaction');
@@ -300,7 +301,7 @@ exports.getVoidedTransactions = async (req, res) => {
 
     if (startDate || endDate) {
       query.voidAt = {};
-      if (startDate) query.voidAt.$gte = new Date(startDate);
+      if (startDate) query.voidAt.$gte = awalHari(startDate);
       if (endDate) {
         const end = new Date(endDate);
         end.setHours(23, 59, 59, 999);
@@ -352,7 +353,7 @@ exports.getTransactions = async (req, res) => {
       };
     } else if (startDate || endDate) {
       query.transactionDate = {};
-      if (startDate) query.transactionDate.$gte = new Date(startDate);
+      if (startDate) query.transactionDate.$gte = awalHari(startDate);
       if (endDate) {
         const end = new Date(endDate);
         end.setHours(23, 59, 59, 999);

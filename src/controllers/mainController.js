@@ -250,6 +250,7 @@ exports.createFinance = async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
+const { lunasiPenjualan } = require('../utils/piutangTransaksi');
 exports.updateFinance = async (req, res) => {
   const Saldo = require('../models/Saldo');
   const cabangQ = req.cabangFilter || {};
@@ -331,6 +332,8 @@ exports.updateFinance = async (req, res) => {
         if (!akun) {
           throw { status: 400, message: metode === 'cash' ? 'Akun Kas Tunai tidak ditemukan' : 'Akun tujuan tidak ditemukan' };
         }
+
+        await lunasiPenjualan(oldRecord, metode, cabangQ, req.user?._id, session);
 
         // piutang lunas → uang MASUK ke akun kita
         // hutang lunas  → uang KELUAR dari akun kita

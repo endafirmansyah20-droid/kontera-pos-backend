@@ -82,6 +82,30 @@ exports.previewPoints = async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
+// Poin untuk isi satu transaksi, dipakai saat transaksi dibuat dan saat diedit
+const hitungPoin = (items, perRupiah) => {
+  let totalPoints = 0;
+
+  for (const item of (items || [])) {
+    const qty        = item.quantity || 1;
+    const isFisik    = item.type === 'fisik';
+    const pointValue = item.pointValue || 0; // poin custom per produk
+
+    if (pointValue > 0) {
+      // Pakai poin custom per produk (fisik maupun digital)
+      totalPoints += pointValue * qty;
+    } else if (!isFisik) {
+      // Digital tanpa poin custom → pakai PROFIT (admin fee) bukan subtotal
+      // Lebih adil: top up 20rb admin 2rb = top up 100rb admin 2rb → poin sama
+      const profit = item.profit || (item.subtotal - (item.modalAmount || item.purchasePrice || 0) * qty);
+      if (profit > 0) totalPoints += Math.floor(profit / perRupiah);
+    }
+    // Fisik dengan pointValue=0 → tidak dapat poin
+  }
+  return totalPoints;
+};
+exports.hitungPoin = hitungPoin;
+
 // ─── POST: hitung & tambah poin setelah transaksi (per item) ──
 // items: array dari transaction.items (sudah punya productType, pointValue, quantity)
 exports.earnPointsAfterTransaction = async (customerId, transactionId, items, userId, cabangFilter) => {
@@ -98,25 +122,7 @@ exports.earnPointsAfterTransaction = async (customerId, transactionId, items, us
     if (!(await bacaCabang(customer.cabang)).fitur.poin) return 0;
     const perRupiah = settings?.pointSettings?.pointPerRupiah || 50;
 
-    let totalPoints = 0;
-
-    for (const item of (items || [])) {
-      const qty        = item.quantity || 1;
-      const isFisik    = item.type === 'fisik';
-      const pointValue = item.pointValue || 0; // poin custom per produk
-
-      if (pointValue > 0) {
-        // Pakai poin custom per produk (fisik maupun digital)
-        totalPoints += pointValue * qty;
-      } else if (!isFisik) {
-        // Digital tanpa poin custom → pakai PROFIT (admin fee) bukan subtotal
-        // Lebih adil: top up 20rb admin 2rb = top up 100rb admin 2rb → poin sama
-        const profit = item.profit || (item.subtotal - (item.modalAmount || item.purchasePrice || 0) * qty);
-        if (profit > 0) totalPoints += Math.floor(profit / perRupiah);
-      }
-      // Fisik dengan pointValue=0 → tidak dapat poin
-    }
-
+    const totalPoints = hitungPoin(items, perRupiah);
     if (totalPoints <= 0) return 0;
 
     customer.points      += totalPoints;

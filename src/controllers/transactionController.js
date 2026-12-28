@@ -2,13 +2,14 @@ const { awalHari } = require('../utils/waktu');
 const mongoose = require('mongoose');
 const { tolak, PESAN_FITUR, PESAN_IZIN, hariWIB } = require('../utils/fitur');
 const Transaction = require('../models/Transaction');
-const { earnPointsAfterTransaction } = require('./pointController');
+const { earnPointsAfterTransaction, hitungPoin } = require('./pointController');
 const Product = require('../models/Product');
 const Saldo = require('../models/Saldo');
 const MutasiSaldo = require('../models/MutasiSaldo');
 const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
 const { deductStockFIFO } = require('../utils/stokFifo');
 const { susunCampuran, catatCampuran } = require('../utils/bayarCampuran');
+const { batalkanPiutang, sesuaikanPiutang, cariPiutang } = require('../utils/piutangTransaksi');
 const { Customer, Finance, StockLog } = require('../models/index');
 
 // Saldo yang dikoreksi saat batal/edit harus milik cabang transaksi itu. Kalau akunnya
@@ -98,7 +99,7 @@ exports.createTransaction = async (req, res) => {
         // Untuk tarik_tunai, profit = fee saja (bukan sellPrice - nominal tarik)
         const itemProfit = item.category === 'tarik_tunai'
           ? (effectiveSellPrice * item.quantity) + (item.cashback || 0)
-          : itemSubtotal - (purchasePrice * item.quantity) + (item.cashback || 0);
+          : itemSubtotal - (purchasePrice * item.quantity) + (item.cashback || 0) * item.quantity; // cashback per barang
 
         processedItems.push({
           product: productData?._id,
@@ -148,7 +149,7 @@ exports.createTransaction = async (req, res) => {
         subtotal,
         discount: discountAmt,
         total,
-        totalProfit,
+        totalProfit: totalProfit - discountAmt, // potongan harga mengurangi laba
         paymentMethod: paymentMethod || 'cash',
         paymentStatus: paymentMethod === 'hutang' ? 'hutang' : 'lunas',
         amountPaid: campuran ? total : amountPaid,
@@ -475,8 +476,10 @@ exports.voidTransaction = async (req, res) => {
           } else {
             // Void digital biasa (pulsa, kuota, ewallet, transfer, game, dll):
             // → Kembalikan modal ke saldo sumber
-            const modalKembali = item.modalAmount || item.purchasePrice || 0;
-            const cashbackKembali = item.cashback || 0;
+            // Kasir memotong modal dan menambah cashback per barang, jadi keduanya dikali jumlahnya
+            const jumlah = item.quantity || 1;
+            const modalKembali = (item.modalAmount || item.purchasePrice || 0) * jumlah;
+            const cashbackKembali = (item.cashback || 0) * jumlah;
 
             if (modalKembali > 0) {
               const proj = { _id: 1, saldo: 1 };
@@ -539,6 +542,10 @@ exports.voidTransaction = async (req, res) => {
         const { tunai, sisa } = transaction.campuran;
         await catatCampuran(transaction.campuran, { tunai: -tunai, sisa: -sisa }, (label) => `VOID ${label} | ${transaction.invoiceNumber}`,
           cabangTransaksi(transaction, req), req.user._id, session);
+      }
+
+      if (transaction.paymentMethod === 'hutang') {
+        await batalkanPiutang(transaction, cabangTransaksi(transaction, req), req.user._id, session);
       }
 
       // ── Batalkan poin member jika ada ────────────────────────
@@ -669,6 +676,7 @@ exports.editItemTransaksi = async (req, res) => {
 
     const transaction = await Transaction.findOne({ _id: transactionId, ...(req.cabangFilter || {}) });
     if (!transaction) return res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan' });
+    if (transaction.isVoid) return res.status(400).json({ success: false, message: 'Transaksi ini sudah dibatalkan, tidak bisa diedit' });
 
     const alasan = cekIzinUbah(req, 'edit', transaction.transactionDate);
     if (alasan) return tolak(res, alasan);
@@ -788,13 +796,13 @@ exports.editItemTransaksi = async (req, res) => {
     transaction.items[itemIndex].cashback     = newCashback;
     transaction.items[itemIndex].profit       = item.category === 'tarik_tunai'
       ? newSellPrice * jumlah + newCashback
-      : (newSellPrice - newModalAmount) * jumlah + newCashback;
+      : (newSellPrice - newModalAmount + newCashback) * jumlah;
 
     // ── Recalculate total transaksi ───────────────────────
     const totalLama = transaction.total;
     transaction.subtotal    = transaction.items.reduce((s, i) => s + i.subtotal, 0);
     transaction.total       = transaction.subtotal - (transaction.discount || 0);
-    transaction.totalProfit = transaction.items.reduce((s, i) => s + (i.profit || 0), 0);
+    transaction.totalProfit = transaction.items.reduce((s, i) => s + (i.profit || 0), 0) - (transaction.discount || 0);
 
     // Bayar campuran: selisih harga masuk ke bagian tunai. Kalau turunnya melebihi
     // bagian tunai, sisanya mengurangi akun QRIS/transfer.
@@ -807,6 +815,10 @@ exports.editItemTransaksi = async (req, res) => {
       transaction.campuran.tunai = tunaiBaru;
       transaction.campuran.sisa  = sisaBaru;
       transaction.amountPaid     = transaction.total;
+    }
+
+    if (transaction.paymentMethod === 'hutang' && transaction.total !== totalLama) {
+      await dalamTransaksi((session) => sesuaikanPiutang(transaction, transaction.total - totalLama, cabangTransaksi(transaction, req), req.user._id, session));
     }
 
     await transaction.save({ validateBeforeSave: false });
@@ -822,10 +834,10 @@ exports.editItemTransaksi = async (req, res) => {
         if (existingLog) {
           const oldPoints = existingLog.points;
 
-          // Hitung ulang poin dari totalProfit terbaru
+          // Dihitung dengan aturan yang sama seperti saat transaksi dibuat
           const settings = await require('../models/index').Settings.findOne(req.cabangFilter || {});
           const pointPer = settings?.pointSettings?.pointPerRupiah || 50;
-          const newPoints = Math.floor(transaction.totalProfit / pointPer);
+          const newPoints = hitungPoin(transaction.items, pointPer);
 
           const selisihPoin = newPoints - oldPoints;
           if (selisihPoin !== 0) {
@@ -882,12 +894,24 @@ exports.bayarHutang = async (req, res) => {
 
   const session = await mongoose.startSession();
   let invoiceNumber;
+  let sudahLunas = false;
   try {
     await session.withTransaction(async () => {
       const transaction = await Transaction.findOne({ _id: req.params.id, ...cabangQ }).session(session);
       if (!transaction) throw { status: 404, message: 'Transaksi tidak ditemukan' };
       if (transaction.paymentStatus === 'lunas') throw { status: 400, message: 'Hutang sudah lunas' };
       if (transaction.isVoid) throw { status: 400, message: 'Transaksi sudah dibatalkan' };
+
+      // Dulu pelunasan lewat catatan Keuangan tidak menandai penjualannya. Uangnya sudah masuk
+      // saat itu, jadi di sini cukup statusnya yang dibetulkan, saldo tidak ditambah lagi.
+      const piutang = await cariPiutang(transaction, cabangQ, session);
+      sudahLunas = !!piutang?.isPaid;
+      if (sudahLunas) {
+        transaction.paymentStatus = 'lunas';
+        transaction.paidAt        = piutang.paidDate || new Date();
+        await transaction.save({ validateBeforeSave: false, session });
+        return;
+      }
 
       // Cari akun tujuan; wajib ada — jangan biarkan fail-silent
       // Projection: _id, saldo, akunId, namaAkun (dipakai untuk update record piutang di bawah).
@@ -919,8 +943,8 @@ exports.bayarHutang = async (req, res) => {
 
       // Update record piutang: catat akun tujuan supaya rollback saat delete/edit akurat
       await Finance.findOneAndUpdate(
-        { description: { $regex: transaction.invoiceNumber }, type: 'piutang', ...cabangQ },
-        { isPaid: true, sumberDana: akun.akunId, sumberDanaName: akun.namaAkun, paidDate: new Date() },
+        piutang ? { _id: piutang._id } : { description: { $regex: transaction.invoiceNumber }, type: 'piutang', ...cabangQ },
+        { isPaid: true, amount: transaction.total, sumberDana: akun.akunId, sumberDanaName: akun.namaAkun, paidDate: new Date() },
         { session }
       );
 
@@ -930,6 +954,7 @@ exports.bayarHutang = async (req, res) => {
     const io = req.app.get('io');
     io?.emit('saldoUpdated');
 
+    if (sudahLunas) return res.json({ success: true, sudahLunas: true, message: 'Hutang ini sudah pernah dilunasi di Keuangan. Statusnya dibetulkan, saldo tidak ditambah lagi.' });
     res.json({ success: true, message: `Hutang ${invoiceNumber} berhasil dilunasi` });
   } catch (err) {
     if (err && err.status) return res.status(err.status).json({ success: false, message: err.message });

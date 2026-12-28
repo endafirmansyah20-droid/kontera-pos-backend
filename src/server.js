@@ -93,6 +93,7 @@ app.use('/api/pengumuman', require('./routes/pengumuman'));
 app.use('/api/superadmin', require('./routes/superadmin'));
 app.use('/api/fitur', require('./routes/fitur'));
 app.use('/api/kartu-sim', require('./routes/kartuSim'));
+app.use('/api/pembayaran', require('./routes/pembayaran'));
 
 // Error handling
 app.use((err, req, res, next) => {
@@ -110,6 +111,7 @@ mongoose.connect(process.env.MONGODB_URI)
     require('./utils/modalHarian').mulaiPenjadwalModalHarian();
     require('./utils/notifStok').mulaiPenjadwalNotifStok();
     require('./utils/kartuSim').mulaiPengingatKartuSim();
+    require('./utils/qrisLangganan').mulaiPenyapuQris();
     require('./utils/backupOtomatis').mulaiPenjadwalBackup();
     require('./utils/kapasitasDb').mulaiPemantauKapasitas();
   })

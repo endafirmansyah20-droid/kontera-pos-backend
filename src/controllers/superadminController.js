@@ -7,7 +7,9 @@ const PembayaranLangganan = require('../models/PembayaranLangganan');
 const AktivitasSuperadmin = require('../models/AktivitasSuperadmin');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
 const backup = require('../utils/backupOtomatis');
-const { tambahBulan, hitungTagihan, untukLayar } = require('../utils/tagihan');
+const { hitungTagihan, untukLayar } = require('../utils/tagihan');
+const { perpanjang } = require('../utils/bayarLangganan');
+const PembayaranQris = require('../models/PembayaranQris');
 const { ukur } = require('../utils/kapasitasDb');
 const { catatAktivitas } = require('../utils/aktivitas');
 
@@ -99,11 +101,12 @@ exports.pelanggan = aman(async (req, res) => {
 });
 
 exports.langganan = aman(async (req, res) => {
-  const [{ pelanggan }, harga, pembayaran] = await Promise.all([
+  const [{ pelanggan }, harga, pembayaran, qrisPeriksa] = await Promise.all([
     kumpulkan(), PengaturanPlatform.ambil(),
     PembayaranLangganan.find().sort({ createdAt: -1 }).limit(1000).select('-oleh').lean(),
+    PembayaranQris.find({ status: 'periksa' }).sort({ dibayarPada: -1 }).select('owner namaOwner orderId jumlah alasan dibayarPada').lean(),
   ]);
-  res.json({ success: true, data: { langganan: baris(pelanggan), hargaPerBulan: harga.hargaPerBulan, durasi: harga.durasi, pembayaran } });
+  res.json({ success: true, data: { langganan: baris(pelanggan), hargaPerBulan: harga.hargaPerBulan, durasi: harga.durasi, pembayaran, qrisPeriksa } });
 });
 
 exports.dashboard = aman(async (req, res) => {
@@ -173,25 +176,21 @@ exports.konfirmasi = aman(async (req, res) => {
       if (beda) { hasil = { salah: 'Tagihan ini sudah berubah atau sudah dikonfirmasi. Muat ulang untuk melihat yang terbaru.', kode: 409 }; return; }
       if (bulan < t.minBulan) { hasil = { salah: 'Lama langganan harus 1 sampai 24 bulan', kode: 400 }; return; }
 
-      const mulai = t.jatuhTempo && t.jatuhTempo > kini ? t.jatuhTempo : kini;
-      const sampai = tambahBulan(mulai, bulan);
       const jumlah = req.body.jumlah === undefined ? t.kurang + t.perBulan * bulan : Number(req.body.jumlah);
-      for (const c of t.ditagih) {
-        await Subscription.updateOne({ _id: c.langganan }, { $set: { status: 'aktif', expiredAt: sampai, harga: c.harga }, $unset: { menungguBayar: 1, sebelumMati: 1 } }, { session: sesi });
-      }
-      await Cabang.updateMany({ _id: { $in: t.ditagih.map(c => c.cabang) } }, { $set: { isActive: true } }, { session: sesi });
-      const nama = t.ditagih[0].nama + (t.ditagih.length > 1 ? ` dan ${t.ditagih.length - 1} cabang lain` : '');
-      await PembayaranLangganan.create([{
-        subscription: target._id, cabang: t.ditagih[0].cabang, owner: target.owner?._id, namaCabang: nama, namaOwner: target.owner?.name || '',
-        rincian: t.ditagih.map(c => ({ cabang: c.cabang, nama: c.nama, harga: c.harga, bulanKurang: c.bulanKurang })),
-        bulan, jumlah, berlakuSampai: sampai, oleh: req.user._id,
-      }], { session: sesi });
-      hasil = { nama, sampai, jumlah };
+      hasil = await perpanjang({ t, bulan, jumlah, owner: target.owner, langganan: target._id, oleh: req.user._id, sesi, kini });
     });
   } finally { await sesi.endSession(); }
   if (hasil.salah) return tolak(res, hasil.salah, hasil.kode);
   await catatAktivitas(req.user, `Pembayaran ${hasil.nama} dikonfirmasi, ${bulan ? `${bulan} bulan` : 'susulan cabang'}, ${rupiah(hasil.jumlah)}`);
   res.json({ success: true, message: `${hasil.nama} aktif sampai ${tanggal(hasil.sampai)}`, data: await Subscription.findById(id).lean() });
+});
+
+// Uang QRIS yang tidak bisa dicocokkan otomatis, setelah superadmin membereskannya.
+exports.qrisDitangani = aman(async (req, res) => {
+  const q = mongoose.isValidObjectId(req.params.id) && await PembayaranQris.findOneAndUpdate({ _id: req.params.id, status: 'periksa' }, { $set: { status: 'ditangani' } });
+  if (!q) return tolak(res, 'Pembayaran ini sudah ditangani', 409);
+  await catatAktivitas(req.user, `Pembayaran QRIS ${q.namaOwner} ${rupiah(q.jumlah)} ditandai sudah ditangani`);
+  res.json({ success: true, message: 'Ditandai sudah ditangani' });
 });
 
 exports.jadikanGratis = aman(async (req, res) => {

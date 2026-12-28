@@ -9,6 +9,7 @@ const { MASA_COBA, masaCoba } = require('../utils/tarif');
 const { BATAS_COBA, hitungTagihan, aturanTambah, gratisSelamanya, untukLayar } = require('../utils/tagihan');
 const jwt          = require('jsonwebtoken');
 const { hitungModalCabang, tanggalWIB } = require('../utils/modalHarian');
+const midtrans = require('../utils/midtrans');
 
 const REKENING = [
   { bank: 'BCA',     no: '1093049059',     nama: 'Enda Firmansyah' },
@@ -132,6 +133,7 @@ exports.getDashboard = async (req, res) => {
         hargaPerCabang: tarif.hargaTambahan, // harga menambah cabang
         hargaPertama: tarif.hargaPertama,
         rekening: REKENING,
+        qris: midtrans.siap(),
         subscriptions: subs,
         tagihan: untukLayar(tagihan),
         tambah: { ...aturanTambah(mentah, tarif), batasCoba: BATAS_COBA },

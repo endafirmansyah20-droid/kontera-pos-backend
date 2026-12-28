@@ -93,6 +93,7 @@ function hitungTagihan(subs, tarif, { kini = new Date(), ikut = null } = {}) {
   return {
     semua, ditagih, jatuhTempo, tanggal, coba, keadaan, perBulan, kurang, minBulan,
     jumlah: kurang + perBulan * minBulan,
+    setelahBayar: ditagih.length ? tambahBulan(jatuhTempo && jatuhTempo > kini ? jatuhTempo : kini, minBulan) : null,
     // Berubah setiap kali ada yang dibayar, ditambah, atau dimatikan: pencegah konfirmasi dobel.
     kode: `${+(jatuhTempo || 0)}-${ditagih.map(c => `${String(c.langganan).slice(-6)}${c.bulanKurang}${c.harga}`).join('.')}`,
   };

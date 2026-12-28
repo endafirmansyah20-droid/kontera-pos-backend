@@ -2274,6 +2274,28 @@ exports.getOwnerNotifications = async (req, res) => {
       });
     }
 
+    // (j) Kiriman antar cabang yang kurang dan belum diputuskan, atau lebih dari sehari belum diterima
+    const kiriman = await require('../models/TransferCabang').find({
+      owner: owner._id, jenis: 'barang',
+      $or: [{ status: 'kurang', putusan: null }, { status: 'dikirim', createdAt: { $lt: new Date(now - 86400000) } }],
+    }).sort('-createdAt').limit(50).lean();
+    for (const t of kiriman) {
+      const jumlah = t.items.reduce((s, i) => s + i.jumlah, 0);
+      const kurang = jumlah - t.items.reduce((s, i) => s + (i.diterima || 0), 0);
+      const datang = t.status === 'kurang';
+      items.push({
+        id: `transfer-${t._id}-${t.status}`,
+        type: 'transfer_cabang',
+        severity: datang ? 'danger' : 'warning',
+        title: datang ? `Barang kurang ${kurang} di ${t.keNama}` : `Kiriman ke ${t.keNama} belum diterima`,
+        message: datang
+          ? `Kiriman dari ${t.dariNama} diterima ${jumlah - kurang} dari ${jumlah} oleh ${t.diterimaNama || '-'}. Buka Transfer Cabang untuk memutuskan sisanya.`
+          : `${jumlah} barang dari ${t.dariNama} sudah dikirim lebih dari sehari.`,
+        meta: { cabangId: t.ke, cabangNama: t.keNama },
+        createdAt: datang ? t.diterimaPada : new Date(+t.createdAt + 86400000),
+      });
+    }
+
     // (e) Piutang jatuh tempo
     for (const f of piutangs) {
       const hasDueDate = f.dueDate != null;

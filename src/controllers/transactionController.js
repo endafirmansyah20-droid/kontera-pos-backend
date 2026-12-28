@@ -7,6 +7,7 @@ const Product = require('../models/Product');
 const Saldo = require('../models/Saldo');
 const MutasiSaldo = require('../models/MutasiSaldo');
 const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
+const { deductStockFIFO } = require('../utils/stokFifo');
 const { susunCampuran, catatCampuran } = require('../utils/bayarCampuran');
 const { Customer, Finance, StockLog } = require('../models/index');
 
@@ -14,46 +15,6 @@ const { Customer, Finance, StockLog } = require('../models/index');
 // tidak ada di cabang tersebut, jangan mengambil akun bernama sama milik toko lain.
 const cabangTransaksi = (transaction, req) =>
   transaction.cabang ? { cabang: transaction.cabang } : (req.cabangFilter || {});
-
-// Helper: kurangi stok FIFO
-// FIXED: fungsi sebelumnya nested (fungsi di dalam fungsi) dan tidak punya fallback
-// jika stockBatches kosong padahal stock > 0 → error "tidak mencukupi" palsu
-async function deductStockFIFO(product, qty) {
-  // Fallback: jika batch kosong tapi stock ada (misal setelah import lama / void fix)
-  // buat 1 batch dummy agar FIFO bisa jalan
-  if ((!product.stockBatches || product.stockBatches.length === 0) && product.stock > 0) {
-    product.stockBatches = [{
-      quantity: product.stock,
-      remainingQty: product.stock,
-      purchasePrice: product.purchasePrice || 0,
-      receivedDate: new Date(),
-      notes: 'Batch otomatis (fallback)'
-    }];
-  }
-
-  product.stockBatches.sort((a, b) => new Date(a.receivedDate) - new Date(b.receivedDate));
-
-  let remaining = qty;
-  let totalCost = 0;
-  let totalQty  = 0;
-
-  for (let i = 0; i < product.stockBatches.length && remaining > 0; i++) {
-    const batch = product.stockBatches[i];
-    if (batch.remainingQty <= 0) continue;
-    const take = Math.min(batch.remainingQty, remaining);
-    totalCost += take * batch.purchasePrice;
-    totalQty  += take;
-    batch.remainingQty -= take;
-    remaining -= take;
-  }
-
-  if (remaining > 0) throw new Error(`Stok ${product.name} tidak mencukupi`);
-
-  product.stockBatches = product.stockBatches.filter(b => b.remainingQty > 0);
-  product.stock -= qty;
-
-  return { avgCost: totalQty > 0 ? totalCost / totalQty : product.purchasePrice || 0 };
-}
 
 // Dua penjualan di detik yang sama bisa mendapat nomor invoice yang sama. Ditandai
 // sebagai gangguan sementara supaya withTransaction mengulang dari awal dengan nomor

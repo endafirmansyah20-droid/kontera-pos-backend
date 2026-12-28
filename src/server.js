@@ -94,6 +94,7 @@ app.use('/api/superadmin', require('./routes/superadmin'));
 app.use('/api/fitur', require('./routes/fitur'));
 app.use('/api/kartu-sim', require('./routes/kartuSim'));
 app.use('/api/pembayaran', require('./routes/pembayaran'));
+app.use('/api/transfer-cabang', require('./routes/transferCabang'));
 
 // Error handling
 app.use((err, req, res, next) => {

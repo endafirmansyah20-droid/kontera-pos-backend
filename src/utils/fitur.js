@@ -9,10 +9,10 @@ const { Settings } = require('../models/index');
 const FITUR = ['produk', 'plus', 'shift', 'grosir', 'hutang', 'poin', 'servis', 'absen'];
 // Izin yang tidak disebut untuk suatu peran tidak pernah bisa diberikan ke peran itu.
 const IZIN_BAWAAN = {
-  admin:    { laba: false, modal: false, koreksi: false, batal: true, edit: true },
+  admin:    { laba: false, modal: false, koreksi: false, batal: true, edit: true, transfer: false },
   karyawan: { modal: false, batal: false, edit: false },
 };
-const NAMA_IZIN = ['laba', 'modal', 'koreksi', 'batal', 'edit'];
+const NAMA_IZIN = ['laba', 'modal', 'koreksi', 'batal', 'edit', 'transfer'];
 const isiSemua = (daftar, nilai) => Object.fromEntries(daftar.map(k => [k, nilai]));
 const WIB = 7 * 36e5;
 
@@ -49,7 +49,7 @@ async function bacaCabang(cabangId, role) {
   // Cabang tanpa owner tidak punya orang yang bisa menyalakan izin, jadi dibiarkan seperti dulu.
   if (!cabang?.owner) {
     const izin = izinPeran(null, role);
-    if (role === 'admin') Object.assign(izin, isiSemua(NAMA_IZIN, true));
+    if (role === 'admin') Object.assign(izin, isiSemua(NAMA_IZIN, true), { transfer: false }); // tanpa owner tidak ada cabang lain
     if (role === 'karyawan') Object.assign(izin, { modal: true, batal: true, edit: true });
     return { fitur: isiSemua(FITUR, true), izin };
   }

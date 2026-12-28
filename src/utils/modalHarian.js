@@ -3,6 +3,7 @@ const Saldo       = require('../models/Saldo');
 const Product     = require('../models/Product');
 const ModalHarian = require('../models/ModalHarian');
 const { nilaiStokProduk, FIELD_NILAI_STOK } = require('./nilaiStok');
+const { nilaiDiPerjalanan } = require('./transferCabang');
 
 const WIB_MS = 7 * 60 * 60 * 1000;
 
@@ -15,17 +16,18 @@ const tanggalWIB = (d = new Date()) => new Date(d.getTime() + WIB_MS).toISOStrin
 // Catatan: hanya akun tunai PERTAMA yang dihitung sebagai kas tunai (perilaku lama
 // Dashboard). Akun tunai berikutnya tidak masuk kas maupun saldo digital.
 async function hitungModalCabang(cabangId) {
-  const [saldos, produk] = await Promise.all([
+  const [saldos, produk, diPerjalanan] = await Promise.all([
     // select wajib: dokumen Saldo memuat riwayat mutasi yang besar.
     Saldo.find({ cabang: cabangId, isActive: true }).select('akunId saldo').lean(),
     Product.find({ cabang: cabangId, type: 'fisik', isActive: true }).select(FIELD_NILAI_STOK).lean(),
+    nilaiDiPerjalanan(cabangId),
   ]);
   const kasTunai     = saldos.find(s => s.akunId.startsWith('tunai'))?.saldo || 0;
   const brankas      = saldos.find(s => s.akunId === 'brankas')?.saldo || 0;
   const saldoDigital = saldos
     .filter(s => !s.akunId.startsWith('tunai') && s.akunId !== 'brankas')
     .reduce((t, s) => t + (s.saldo || 0), 0);
-  const nilaiStok    = produk.reduce((t, p) => t + nilaiStokProduk(p), 0);
+  const nilaiStok    = produk.reduce((t, p) => t + nilaiStokProduk(p), diPerjalanan);
   return { kasTunai, brankas, saldoDigital, nilaiStok, total: kasTunai + brankas + saldoDigital + nilaiStok };
 }
 

@@ -92,6 +92,7 @@ app.use('/api/kritik-saran', require('./routes/kritikSaran'));
 app.use('/api/pengumuman', require('./routes/pengumuman'));
 app.use('/api/superadmin', require('./routes/superadmin'));
 app.use('/api/fitur', require('./routes/fitur'));
+app.use('/api/kartu-sim', require('./routes/kartuSim'));
 
 // Error handling
 app.use((err, req, res, next) => {
@@ -108,6 +109,7 @@ mongoose.connect(process.env.MONGODB_URI)
     server.listen(PORT, HOST, () => console.log(`🚀 Server running on ${HOST}:${PORT}`));
     require('./utils/modalHarian').mulaiPenjadwalModalHarian();
     require('./utils/notifStok').mulaiPenjadwalNotifStok();
+    require('./utils/kartuSim').mulaiPengingatKartuSim();
     require('./utils/backupOtomatis').mulaiPenjadwalBackup();
     require('./utils/kapasitasDb').mulaiPemantauKapasitas();
   })

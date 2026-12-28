@@ -2370,6 +2370,8 @@ exports.getOwnerNotifications = async (req, res) => {
       }
     }
 
+    items.push(...await require('../utils/kartuSim').untukLonceng(cabangs, now));
+
     // Sort by createdAt DESC (newest first)
     items.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 

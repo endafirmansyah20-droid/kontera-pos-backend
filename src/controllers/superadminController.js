@@ -7,7 +7,7 @@ const PembayaranLangganan = require('../models/PembayaranLangganan');
 const AktivitasSuperadmin = require('../models/AktivitasSuperadmin');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
 const backup = require('../utils/backupOtomatis');
-const { hitungTagihan, untukLayar } = require('../utils/tagihan');
+const { PILIHAN_BULAN, hitungTagihan, untukLayar } = require('../utils/tagihan');
 const { perpanjang } = require('../utils/bayarLangganan');
 const PembayaranQris = require('../models/PembayaranQris');
 const { ukur } = require('../utils/kapasitasDb');
@@ -106,7 +106,9 @@ exports.langganan = aman(async (req, res) => {
     PembayaranLangganan.find().sort({ createdAt: -1 }).limit(1000).select('-oleh').lean(),
     PembayaranQris.find({ status: 'periksa' }).sort({ dibayarPada: -1 }).select('owner namaOwner orderId jumlah alasan dibayarPada').lean(),
   ]);
-  res.json({ success: true, data: { langganan: baris(pelanggan), hargaPerBulan: harga.hargaPerBulan, durasi: harga.durasi, pembayaran, qrisPeriksa } });
+  // Owner bisa transfer untuk 1-3 bulan, jadi konfirmasinya selalu punya pilihan itu.
+  const durasi = [...new Set([...PILIHAN_BULAN, ...harga.durasi])].sort((a, b) => a - b);
+  res.json({ success: true, data: { langganan: baris(pelanggan), hargaPerBulan: harga.hargaPerBulan, durasi, pembayaran, qrisPeriksa } });
 });
 
 exports.dashboard = aman(async (req, res) => {

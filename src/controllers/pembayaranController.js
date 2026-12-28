@@ -1,5 +1,6 @@
 const PembayaranQris = require('../models/PembayaranQris');
 const ipaymu = require('../utils/ipaymu');
+const { PILIHAN_BULAN } = require('../utils/tagihan');
 const { ambilQris, periksa, perluDitanya } = require('../utils/qrisLangganan');
 
 const tolak = (res, message, kode = 400) => res.status(kode).json({ success: false, message });
@@ -11,8 +12,10 @@ const untukOwner = (q) => ({
 
 exports.buat = async (req, res) => {
   if (!ipaymu.siap()) return tolak(res, 'QRIS belum tersedia. Silakan bayar lewat transfer bank.', 404);
+  const { bulan } = req.body || {};
+  if (bulan !== undefined && bulan !== 0 && !PILIHAN_BULAN.includes(bulan)) return tolak(res, 'Pilihan lama bayar tidak tersedia');
   try {
-    const q = await ambilQris(req.user);
+    const q = await ambilQris(req.user, bulan);
     if (!q) return tolak(res, 'Tidak ada tagihan yang perlu dibayar');
     res.json({ success: true, data: untukOwner(q) });
   } catch (err) {

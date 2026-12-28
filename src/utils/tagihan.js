@@ -5,6 +5,7 @@
 // - Cabang yang dimatikan owner tidak dihitung. Kalau masanya sudah lewat, menyalakannya harus bayar dulu.
 // - Cabang gratis selamanya tidak pernah ditagih.
 const BATAS_COBA = 2; // termasuk toko pertama
+const PILIHAN_BULAN = [1, 2, 3]; // lama bayar yang bisa dipilih owner
 const WIB = 7 * 3600000;
 const HARI = 86400000;
 
@@ -90,10 +91,16 @@ function hitungTagihan(subs, tarif, { kini = new Date(), ikut = null } = {}) {
   else if (semua.some(c => c.keadaan === 'gratis')) keadaan = 'gratis';
   else if (semua.length) keadaan = 'mati';
 
+  // Susulan cabang (0 bulan) selalu ikut di setiap pilihan, jadi tidak bisa dilewati.
+  const mulaiBayar = jatuhTempo && jatuhTempo > kini ? jatuhTempo : kini;
+  const pilihan = !ditagih.length ? [] : [...(minBulan ? [] : [0]), ...PILIHAN_BULAN]
+    .map(bulan => ({ bulan, jumlah: kurang + perBulan * bulan, sampai: tambahBulan(mulaiBayar, bulan) }));
+
   return {
+    pilihan,
     semua, ditagih, jatuhTempo, tanggal, coba, keadaan, perBulan, kurang, minBulan,
     jumlah: kurang + perBulan * minBulan,
-    setelahBayar: ditagih.length ? tambahBulan(jatuhTempo && jatuhTempo > kini ? jatuhTempo : kini, minBulan) : null,
+    setelahBayar: ditagih.length ? tambahBulan(mulaiBayar, minBulan) : null,
     // Berubah setiap kali ada yang dibayar, ditambah, atau dimatikan: pencegah konfirmasi dobel.
     kode: `${+(jatuhTempo || 0)}-${ditagih.map(c => `${String(c.langganan).slice(-6)}${c.bulanKurang}${c.harga}`).join('.')}`,
   };
@@ -119,4 +126,4 @@ const untukLayar = ({ semua, ditagih, ...t }) => ({
   cabang: semua.map(({ sub, ...c }) => c),
 });
 
-module.exports = { BATAS_COBA, tambahBulan, hitungTagihan, aturanTambah, gratisSelamanya, untukLayar };
+module.exports = { BATAS_COBA, PILIHAN_BULAN, tambahBulan, hitungTagihan, aturanTambah, gratisSelamanya, untukLayar };

@@ -73,19 +73,21 @@ async function hentikan(q) {
   return k;
 }
 
-const masihBisa = (q, t) => q.status === 'menunggu' && q.kode === t.kode && q.jumlah === t.jumlah && q.kedaluwarsa - Date.now() > MENIT;
+const masihBisa = (q, t, p) => q.status === 'menunggu' && q.kode === t.kode && q.bulan === p.bulan && q.jumlah === p.jumlah && q.kedaluwarsa - Date.now() > MENIT;
 
 // Mengembalikan QR yang masih berlaku, atau membuat yang baru. null = tidak ada tagihan.
-async function ambilQris(owner) {
+// `bulan` kosong (aplikasi lama) = pembayaran paling sedikit.
+async function ambilQris(owner, bulan) {
   const tarif = await PengaturanPlatform.ambil();
   for (let coba = 0; coba < 20; coba += 1) {
     const kini = new Date();
     const t = hitungTagihan(await langgananPemilik(owner._id), tarif, { kini });
     if (!t.ditagih.length || t.jumlah < 1) return null;
+    const p = t.pilihan.find(x => x.bulan === (bulan ?? t.minBulan)) || t.pilihan[0]; // susulan bisa saja baru lunas
     const lama = await PembayaranQris.findOne({ owner: owner._id, terbuka: true }).lean();
     if (lama) {
       if (lama.status === 'membuat' && kini - lama.createdAt < MENIT) { await tunda(700); continue; } // sedang dibuat permintaan lain
-      if (masihBisa(lama, t)) return lama;
+      if (masihBisa(lama, t, p)) return lama;
       const akhir = await hentikan(lama);
       if (SELESAI.includes(akhir.status)) return akhir; // ternyata sudah dibayar
       continue;
@@ -94,8 +96,8 @@ async function ambilQris(owner) {
     try {
       q = await PembayaranQris.create({
         owner: owner._id, namaOwner: owner.name, orderId: `KTR-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-        kode: t.kode, dihitungPada: kini, bulan: t.minBulan, jumlah: t.jumlah,
-        rincian: t.ditagih.map(c => ({ c, kali: c.bulanKurang + t.minBulan })).filter(r => r.kali > 0)
+        kode: t.kode, dihitungPada: kini, bulan: p.bulan, jumlah: p.jumlah,
+        rincian: t.ditagih.map(c => ({ c, kali: c.bulanKurang + p.bulan })).filter(r => r.kali > 0)
           .map(({ c, kali }) => ({ nama: c.nama + (kali > 1 ? ` (${kali} bulan)` : ''), jumlah: c.harga * kali })),
       });
     } catch (err) { if (err.code === 11000) { await tunda(300); continue; } throw err; }

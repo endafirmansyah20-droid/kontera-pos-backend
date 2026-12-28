@@ -7,6 +7,8 @@ const subscriptionSchema = new mongoose.Schema({
   // Diisi sejak harga baru (Des 2026). Kosong = langganan lama. Lihat utils/tarif.js.
   jenis:      { type: String, enum: ['pertama', 'tambahan'] },
   expiredAt:  { type: Date, default: null },
+  menungguBayar: { type: Boolean }, // belum bisa dipakai sampai tagihan pemiliknya dibayar
+  sebelumMati:   { type: String, enum: ['aktif', 'gratis'] }, // status sebelum owner mematikan cabangnya
   harga:      { type: Number, default: 30000 },
 }, { timestamps: true });
 

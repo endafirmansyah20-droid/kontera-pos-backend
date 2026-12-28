@@ -8,7 +8,9 @@ const schema = new mongoose.Schema({
   owner:         { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   namaCabang:    { type: String, default: '' },
   namaOwner:     { type: String, default: '' },
-  bulan:         { type: Number, required: true, min: 1, max: 24 },
+  // Satu pembayaran untuk semua cabang pemilik. Kosong = pembayaran lama, satu cabang saja.
+  rincian:       { type: [{ _id: false, cabang: mongoose.Schema.Types.ObjectId, nama: String, harga: Number, bulanKurang: Number }], default: undefined },
+  bulan:         { type: Number, required: true, min: 0, max: 24 },
   jumlah:        { type: Number, required: true, min: 0 },
   berlakuSampai: { type: Date, required: true },
   oleh:          { type: mongoose.Schema.Types.ObjectId, ref: 'User' },

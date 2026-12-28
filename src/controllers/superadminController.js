@@ -7,7 +7,7 @@ const PembayaranLangganan = require('../models/PembayaranLangganan');
 const AktivitasSuperadmin = require('../models/AktivitasSuperadmin');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
 const backup = require('../utils/backupOtomatis');
-const { hargaUntuk, masaCoba } = require('../utils/tarif');
+const { tambahBulan, hitungTagihan, untukLayar } = require('../utils/tagihan');
 const { ukur } = require('../utils/kapasitasDb');
 const { catatAktivitas } = require('../utils/aktivitas');
 
@@ -15,7 +15,6 @@ const { catatAktivitas } = require('../utils/aktivitas');
 // omset, laba, atau saldo toko di sini.
 const HARI = 86400000;
 const WIB = 7 * 3600000;
-const HAMPIR_HABIS = 7; // hari
 
 const tolak = (res, message, kode = 400) => res.status(kode).json({ success: false, message });
 const aman = (fn) => async (req, res) => {
@@ -29,16 +28,10 @@ const awalBulanWIB = (mundur = 0, dari = new Date()) => {
   return new Date(Date.UTC(w.getUTCFullYear(), w.getUTCMonth() - mundur, 1) - WIB);
 };
 
-// 'menunggu' | 'lewat' | 'hampir' | 'aktif' | 'gratis' | 'tanpa'
-function keadaan(sub, kini = new Date()) {
-  if (!sub) return 'tanpa';
-  if (sub.status === 'gratis' && (!masaCoba(sub) || sub.expiredAt - kini > HAMPIR_HABIS * HARI)) return 'gratis';
-  if (sub.status === 'nonaktif') return 'menunggu';
-  if (!sub.expiredAt) return 'aktif';
-  if (sub.expiredAt < kini) return 'lewat';
-  return sub.expiredAt - kini <= HAMPIR_HABIS * HARI ? 'hampir' : 'aktif';
-}
-const URUTAN = ['menunggu', 'lewat', 'hampir', 'aktif', 'gratis', 'tanpa'];
+// Urutan sekaligus daftar keadaan tagihan, lihat utils/tagihan.js. 'mati' = semua cabangnya dimatikan.
+const URUTAN = ['menunggu', 'lewat', 'hampir', 'aktif', 'gratis', 'mati', 'tanpa'];
+
+const LABEL_CABANG = { gratis: 'gratis', coba: 'gratis', aktif: 'aktif', menunggu: 'menunggu', mati: 'mati' };
 
 async function kumpulkan() {
   const [cabangs, subs, users, tarif] = await Promise.all([
@@ -61,12 +54,16 @@ async function kumpulkan() {
     const idCabang = new Set(daftar.map(c => String(c._id)));
     const orang = users.filter(u => String(u._id) === id || idCabang.has(String(u.cabang)));
     const aktifPada = orang.map(u => Math.max(+(u.terakhirAktif || 0), +(u.lastLogin || 0)));
+    const langganan = daftar.map(c => subCabang.has(String(c._id)) && { ...subCabang.get(String(c._id)), cabang: c }).filter(Boolean);
+    const tagihan = hitungTagihan(langganan, tarif);
+    const perCabang = new Map(tagihan.semua.map(c => [String(c.cabang), c]));
     const isi = daftar.map(c => {
       const s = subCabang.get(String(c._id));
+      const k = perCabang.get(String(c._id));
       return {
         _id: c._id, nama: c.nama, kode: c.kode, alamat: c.alamat, telepon: c.telepon, isActive: c.isActive, createdAt: c.createdAt,
-        langganan: s?._id || null, keadaan: keadaan(s), berlakuSampai: s?.expiredAt || null,
-        harga: s ? hargaUntuk(s, tarif) : null, masaCoba: masaCoba(s),
+        langganan: s?._id || null, keadaan: LABEL_CABANG[k?.keadaan] || 'tanpa', berlakuSampai: s?.expiredAt || null,
+        harga: k?.harga ?? null, masaCoba: k?.keadaan === 'coba',
       };
     });
     const terakhir = Math.max(0, ...aktifPada);
@@ -78,17 +75,22 @@ async function kumpulkan() {
       bergabung: o?.createdAt || daftar[0]?.createdAt || null,
       terakhirDibuka: terakhir ? new Date(terakhir) : null,
       jumlahPengguna: orang.length,
-      keadaan: URUTAN.find(k => isi.some(c => c.keadaan === k)) || 'tanpa',
+      keadaan: tagihan.keadaan,
       cabang: isi,
+      // Harga kalau cabang yang sekarang gratis dijadikan berbayar.
+      tagihan: { ...untukLayar(tagihan), berbayar: Object.fromEntries(tagihan.semua.filter(c => c.keadaan === 'gratis')
+        .map(c => [c.langganan, untukLayar(hitungTagihan(langganan, tarif, { ikut: c.langganan }))])) },
     };
   }).sort((a, b) => new Date(b.bergabung || 0) - new Date(a.bergabung || 0));
   return { pelanggan, subs, jumlahCabang: cabangs.length, jumlahPengguna: users.length };
 }
 
-const baris = (pelanggan) => pelanggan.flatMap(p => p.cabang.filter(c => c.langganan).map(c => ({
-  _id: c.langganan, cabang: c._id, nama: c.nama, kode: c.kode, pemilik: p.pemilik?.nama || '', telepon: c.telepon || p.telepon,
-  keadaan: c.keadaan, berlakuSampai: c.berlakuSampai, harga: c.harga, masaCoba: c.masaCoba, dibuat: c.createdAt,
-}))).sort((a, b) => URUTAN.indexOf(a.keadaan) - URUTAN.indexOf(b.keadaan)
+// Satu baris per pemilik, karena tagihannya satu untuk semua cabang.
+const baris = (pelanggan) => pelanggan.filter(p => p.cabang.some(c => c.langganan)).map(p => ({
+  _id: p.id, nama: p.nama, pemilik: p.pemilik?.nama || '', telepon: p.telepon, dibuat: p.bergabung,
+  kodeCabang: p.cabang.map(c => `${c.nama} ${c.kode}`).join(' '),
+  keadaan: p.keadaan, berlakuSampai: p.tagihan.tanggal, masaCoba: p.tagihan.coba, tagihan: p.tagihan,
+})).sort((a, b) => URUTAN.indexOf(a.keadaan) - URUTAN.indexOf(b.keadaan)
   || new Date(a.berlakuSampai || 8.64e15) - new Date(b.berlakuSampai || 8.64e15));
 
 exports.pelanggan = aman(async (req, res) => {
@@ -99,7 +101,7 @@ exports.pelanggan = aman(async (req, res) => {
 exports.langganan = aman(async (req, res) => {
   const [{ pelanggan }, harga, pembayaran] = await Promise.all([
     kumpulkan(), PengaturanPlatform.ambil(),
-    PembayaranLangganan.find().sort({ createdAt: -1 }).limit(1000).select('-owner -oleh').lean(),
+    PembayaranLangganan.find().sort({ createdAt: -1 }).limit(1000).select('-oleh').lean(),
   ]);
   res.json({ success: true, data: { langganan: baris(pelanggan), hargaPerBulan: harga.hargaPerBulan, durasi: harga.durasi, pembayaran } });
 });
@@ -144,56 +146,57 @@ exports.dashboard = aman(async (req, res) => {
   });
 });
 
-// Tanggal 31 ditambah sebulan menjadi akhir bulan berikutnya, bukan meloncat ke awal bulan sesudahnya.
-function tambahBulan(dari, n) {
-  const d = new Date(dari.getTime() + WIB);
-  const tgl = d.getUTCDate();
-  d.setUTCDate(1);
-  d.setUTCMonth(d.getUTCMonth() + n);
-  d.setUTCDate(Math.min(tgl, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
-  return new Date(d.getTime() - WIB);
-}
-
+// Satu konfirmasi berlaku untuk semua cabang pemilik langganan ini.
 exports.konfirmasi = aman(async (req, res) => {
   const id = req.params.subscriptionId;
   if (!mongoose.isValidObjectId(id)) return tolak(res, 'Langganan tidak ditemukan', 404);
   const bulan = Number(req.body.bulan ?? 1);
-  if (!Number.isInteger(bulan) || bulan < 1 || bulan > 24) return tolak(res, 'Lama langganan harus 1 sampai 24 bulan');
-  const sub = await Subscription.findById(id).populate('cabang', 'nama').populate('owner', 'name').lean();
-  if (!sub?.cabang) return tolak(res, 'Langganan tidak ditemukan', 404);
-  const harga = hargaUntuk(sub, await PengaturanPlatform.ambil());
-  const jumlah = req.body.jumlah === undefined ? harga * bulan : Number(req.body.jumlah);
-  if (!Number.isInteger(jumlah) || jumlah < 0 || jumlah > 100000000) return tolak(res, 'Jumlah pembayaran tidak valid');
-  // Layar mengirim masa berlaku yang dilihatnya. Kalau sudah berubah, berarti tombolnya tertekan dua kali.
-  if (req.body.sebelum !== undefined && +new Date(req.body.sebelum || 0) !== +(sub.expiredAt || 0)) {
-    return tolak(res, 'Pembayaran ini sudah dikonfirmasi. Muat ulang untuk melihat masa berlakunya.', 409);
-  }
-  const kini = new Date();
-  const sampai = tambahBulan(sub.expiredAt && sub.expiredAt > kini ? sub.expiredAt : kini, bulan);
+  if (!Number.isInteger(bulan) || bulan < 0 || bulan > 24) return tolak(res, 'Lama langganan harus 1 sampai 24 bulan');
+  if (req.body.jumlah !== undefined && !(Number.isInteger(Number(req.body.jumlah)) && Number(req.body.jumlah) >= 0 && Number(req.body.jumlah) <= 100000000)) return tolak(res, 'Jumlah pembayaran tidak valid');
+  const tarif = await PengaturanPlatform.ambil();
 
   const sesi = await mongoose.startSession();
-  let berubah = null;
+  let hasil = null;
   try {
     await sesi.withTransaction(async () => {
-      berubah = await Subscription.findOneAndUpdate(
-        { _id: sub._id, status: sub.status, expiredAt: sub.expiredAt || null },
-        { $set: { status: 'aktif', expiredAt: sampai, harga } }, { new: true, session: sesi });
-      if (!berubah) return;
-      await Cabang.updateOne({ _id: sub.cabang._id }, { $set: { isActive: true } }, { session: sesi });
+      hasil = null;
+      const target = await Subscription.findById(id).populate('owner', 'name').session(sesi).lean();
+      if (!target) { hasil = { salah: 'Langganan tidak ditemukan', kode: 404 }; return; }
+      const subs = await Subscription.find(target.owner ? { owner: target.owner._id } : { _id: target._id })
+        .populate('cabang', 'nama isActive').session(sesi).lean();
+      const kini = new Date();
+      const t = hitungTagihan(subs, tarif, { kini, ikut: target._id });
+      if (!t.ditagih.length) { hasil = { salah: 'Tidak ada cabang yang perlu dibayar', kode: 404 }; return; }
+      // Layar mengirim tagihan yang dilihatnya. Kalau sudah berubah, berarti tombolnya tertekan dua kali.
+      const beda = req.body.kode !== undefined ? req.body.kode !== t.kode
+        : req.body.sebelum !== undefined && +new Date(req.body.sebelum || 0) !== +(target.expiredAt || 0);
+      if (beda) { hasil = { salah: 'Tagihan ini sudah berubah atau sudah dikonfirmasi. Muat ulang untuk melihat yang terbaru.', kode: 409 }; return; }
+      if (bulan < t.minBulan) { hasil = { salah: 'Lama langganan harus 1 sampai 24 bulan', kode: 400 }; return; }
+
+      const mulai = t.jatuhTempo && t.jatuhTempo > kini ? t.jatuhTempo : kini;
+      const sampai = tambahBulan(mulai, bulan);
+      const jumlah = req.body.jumlah === undefined ? t.kurang + t.perBulan * bulan : Number(req.body.jumlah);
+      for (const c of t.ditagih) {
+        await Subscription.updateOne({ _id: c.langganan }, { $set: { status: 'aktif', expiredAt: sampai, harga: c.harga }, $unset: { menungguBayar: 1, sebelumMati: 1 } }, { session: sesi });
+      }
+      await Cabang.updateMany({ _id: { $in: t.ditagih.map(c => c.cabang) } }, { $set: { isActive: true } }, { session: sesi });
+      const nama = t.ditagih[0].nama + (t.ditagih.length > 1 ? ` dan ${t.ditagih.length - 1} cabang lain` : '');
       await PembayaranLangganan.create([{
-        subscription: sub._id, cabang: sub.cabang._id, owner: sub.owner?._id, namaCabang: sub.cabang.nama, namaOwner: sub.owner?.name || '',
+        subscription: target._id, cabang: t.ditagih[0].cabang, owner: target.owner?._id, namaCabang: nama, namaOwner: target.owner?.name || '',
+        rincian: t.ditagih.map(c => ({ cabang: c.cabang, nama: c.nama, harga: c.harga, bulanKurang: c.bulanKurang })),
         bulan, jumlah, berlakuSampai: sampai, oleh: req.user._id,
       }], { session: sesi });
+      hasil = { nama, sampai, jumlah };
     });
   } finally { await sesi.endSession(); }
-  if (!berubah) return tolak(res, 'Langganan baru saja berubah. Muat ulang lalu coba lagi.', 409);
-  await catatAktivitas(req.user, `Pembayaran ${sub.cabang.nama} dikonfirmasi, ${bulan} bulan, ${rupiah(jumlah)}`);
-  res.json({ success: true, message: `${sub.cabang.nama} aktif sampai ${tanggal(sampai)}`, data: berubah });
+  if (hasil.salah) return tolak(res, hasil.salah, hasil.kode);
+  await catatAktivitas(req.user, `Pembayaran ${hasil.nama} dikonfirmasi, ${bulan ? `${bulan} bulan` : 'susulan cabang'}, ${rupiah(hasil.jumlah)}`);
+  res.json({ success: true, message: `${hasil.nama} aktif sampai ${tanggal(hasil.sampai)}`, data: await Subscription.findById(id).lean() });
 });
 
 exports.jadikanGratis = aman(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) return tolak(res, 'Langganan tidak ditemukan', 404);
-  const sub = await Subscription.findByIdAndUpdate(req.params.id, { $set: { status: 'gratis', expiredAt: null } }, { new: true }).populate('cabang', 'nama');
+  const sub = await Subscription.findByIdAndUpdate(req.params.id, { $set: { status: 'gratis', expiredAt: null }, $unset: { menungguBayar: 1, sebelumMati: 1 } }, { new: true }).populate('cabang', 'nama');
   if (!sub) return tolak(res, 'Langganan tidak ditemukan', 404);
   if (sub.cabang) await Cabang.updateOne({ _id: sub.cabang._id }, { $set: { isActive: true } });
   await catatAktivitas(req.user, `${sub.cabang?.nama || 'Toko'} dijadikan gratis`);

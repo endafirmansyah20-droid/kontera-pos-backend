@@ -5,7 +5,7 @@ const {
   getAllSubscriptions, konfirmasiPembayaran, checkExpired,
   getUsers, getUserDetail, tambahUser, toggleUser, editUser, resetUserPassword,
   getEmployeeStats, getEmployeeTransactions, getCabangSummary, getRecentActivity,
-  getHourlyChart, getDashboardWidgets, getPenjualanAnalytics, toggleCabang,
+  getHourlyChart, getDashboardWidgets, getPenjualanAnalytics, toggleCabang, batalkanCabang,
   getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics, getServiceFinance,
   getClosingRiwayat, getClosingDetail,
   getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly,
@@ -31,6 +31,7 @@ router.post('/register',                                           register);
 router.get('/dashboard',                          protect,         getDashboard);
 router.post('/tambah-cabang',                     protect,         requestTambahCabang);
 router.patch('/cabang/:cabangId/toggle',          protect,         toggleCabang);
+router.patch('/cabang/:cabangId/batal',           protect,         batalkanCabang);
 router.get('/users',                              protect,         getUsers);
 router.get('/users/:userId',                      protect,         getUserDetail);
 router.post('/users',                             protect,         tambahUser);

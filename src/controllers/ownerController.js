@@ -1,10 +1,12 @@
+const { awalHari } = require('../utils/waktu');
 const mongoose     = require('mongoose');
 const User         = require('../models/User');
 const { versiTerbaru, ringkasVersi } = require('../utils/versi');
 const Cabang       = require('../models/Cabang');
 const Subscription = require('../models/Subscription');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
-const { MASA_COBA, hargaUntuk, masaCoba } = require('../utils/tarif');
+const { MASA_COBA, masaCoba } = require('../utils/tarif');
+const { BATAS_COBA, hitungTagihan, aturanTambah, gratisSelamanya, untukLayar } = require('../utils/tagihan');
 const jwt          = require('jsonwebtoken');
 const { hitungModalCabang, tanggalWIB } = require('../utils/modalHarian');
 
@@ -15,6 +17,10 @@ const REKENING = [
 ];
 
 const MAX_CABANG     = 15;
+
+const rupiah = (n) => `Rp ${Number(n).toLocaleString('id-ID')}`;
+const langgananOwner = (ownerId, sesi = null) => Subscription.find({ owner: ownerId })
+  .populate('cabang', 'nama kode isActive alamat telepon createdAt').session(sesi).lean();
 
 // ── Registrasi Owner Baru ─────────────────────────────────────────
 exports.register = async (req, res) => {
@@ -104,8 +110,12 @@ exports.getDashboard = async (req, res) => {
 
     // Ambil semua subscription
     const tarif = await PengaturanPlatform.ambil();
-    const subs = (await Subscription.find({ owner: owner._id }).populate('cabang', 'nama kode isActive').lean())
-      .map(s => ({ ...s, harga: hargaUntuk(s, tarif), masaCoba: masaCoba(s) }));
+    const mentah = await langgananOwner(owner._id);
+    const tagihan = hitungTagihan(mentah, tarif);
+    const perSub = new Map(tagihan.semua.map(c => [String(c.langganan), c]));
+    const subs = mentah.map(s => ({
+      ...s, harga: perSub.get(String(s._id))?.harga || 0, keadaan: perSub.get(String(s._id))?.keadaan, masaCoba: masaCoba(s),
+    }));
 
     const totalCabang  = cabangs.length;
     const cabangAktif  = subs.filter(s => ['aktif', 'gratis'].includes(s.status)).length;
@@ -123,6 +133,8 @@ exports.getDashboard = async (req, res) => {
         hargaPertama: tarif.hargaPertama,
         rekening: REKENING,
         subscriptions: subs,
+        tagihan: untukLayar(tagihan),
+        tambah: { ...aturanTambah(mentah, tarif), batasCoba: BATAS_COBA },
       }
     });
   } catch (err) {
@@ -145,7 +157,12 @@ exports.requestTambahCabang = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Nama cabang wajib diisi' });
     }
 
-    // Buat request langganan (status pending, cabang nonaktif dulu)
+    const tarif = await PengaturanPlatform.ambil();
+    const aturan = aturanTambah(await langgananOwner(owner._id), tarif);
+    if (aturan.cara === 'tolak') {
+      return res.status(400).json({ success: false, kode: 'LUNASI_DULU', message: 'Tagihan Anda sudah lewat jatuh tempo. Bayar dulu, setelah itu cabang bisa ditambah.' });
+    }
+    const langsung = aturan.cara !== 'bayar';
     const kode = namaCabang.toUpperCase().replace(/\s+/g, '').slice(0, 6) + Date.now().toString().slice(-4);
 
     const cabang = await Cabang.create({
@@ -154,28 +171,36 @@ exports.requestTambahCabang = async (req, res) => {
       alamat: alamat || '',
       telepon: telepon || '',
       owner: owner._id,
-      isActive: false, // nonaktif sampai bayar
+      isActive: langsung,
       createdBy: owner._id,
     });
 
-    const { hargaTambahan } = await PengaturanPlatform.ambil();
+    // Selama masa gratis cabang baru ikut gratis; yang sudah berlangganan ikut 'aktif' sampai tagihan berikutnya.
+    const semula = hitungTagihan(await langgananOwner(owner._id), tarif);
     const sub = await Subscription.create({
       owner: owner._id,
       cabang: cabang._id,
-      status: 'nonaktif', // tunggu konfirmasi bayar
       jenis: 'tambahan',
-      harga: hargaTambahan,
+      harga: tarif.hargaTambahan,
+      ...(aturan.cara === 'gratis' ? { status: 'gratis' }
+        : langsung ? { status: semula.coba ? 'gratis' : 'aktif', expiredAt: aturan.sampai }
+        : { status: 'nonaktif', menungguBayar: true }),
     });
 
+    const tagihan = hitungTagihan(await langgananOwner(owner._id), tarif);
     res.json({
       success: true,
-      message: 'Cabang berhasil dibuat. Silakan transfer untuk mengaktifkan.',
+      message: aturan.cara === 'gratis' ? 'Cabang berhasil dibuat dan langsung bisa dipakai.'
+        : langsung ? 'Cabang berhasil dibuat dan langsung bisa dipakai. Biayanya ikut tagihan berikutnya.'
+        : 'Cabang berhasil dibuat. Cabang ini aktif setelah pembayaran dikonfirmasi.',
       data: {
+        cara: aturan.cara,
         cabang,
         subscription: sub,
-        tagihan: hargaTambahan,
+        tagihan: langsung ? 0 : tagihan.jumlah,
+        rincian: untukLayar(tagihan),
         rekening: REKENING,
-        instruksi: `Transfer Rp ${hargaTambahan.toLocaleString('id-ID')} ke salah satu rekening di atas. Konfirmasi via WhatsApp dengan bukti transfer.`,
+        instruksi: langsung ? '' : `Transfer ${rupiah(tagihan.jumlah)} ke salah satu rekening di atas. Konfirmasi via WhatsApp dengan bukti transfer.`,
       }
     });
   } catch (err) {
@@ -211,6 +236,8 @@ exports.checkExpired = async (req, res) => {
 
     for (const sub of expired) {
       sub.status = 'nonaktif';
+      sub.menungguBayar = true;
+      sub.sebelumMati = 'aktif';
       await sub.save();
       await Cabang.findByIdAndUpdate(sub.cabang, { isActive: false });
     }
@@ -502,7 +529,7 @@ exports.getEmployeeTransactions = async (req, res) => {
 
     if (startDate || endDate) {
       query.transactionDate = {};
-      if (startDate) query.transactionDate.$gte = new Date(startDate);
+      if (startDate) query.transactionDate.$gte = awalHari(startDate);
       if (endDate) {
         const end = new Date(endDate);
         end.setHours(23, 59, 59, 999);
@@ -704,6 +731,7 @@ exports.getCabangSummary = async (req, res) => {
 
     const tarif = await PengaturanPlatform.ambil();
     const subsByCabang = new Map(subs.map(s => [String(s.cabang), s]));
+    const hargaCabang = new Map(hitungTagihan(await langgananOwner(owner._id), tarif).semua.map(c => [String(c.langganan), c.harga]));
 
     const yesterdayKey = sparklineDates[sparklineDates.length - 2];
 
@@ -732,7 +760,7 @@ exports.getCabangSummary = async (req, res) => {
       const subscription = sub ? {
         status: sub.status,
         expiredAt: sub.expiredAt,
-        harga: hargaUntuk(sub, tarif),
+        harga: hargaCabang.get(String(sub._id)) || 0,
         masaCoba: masaCoba(sub),
         hariTersisa,
       } : null;
@@ -1239,9 +1267,8 @@ exports.getDashboardWidgets = async (req, res) => {
 
 
 // ── Toggle Cabang Aktif/Nonaktif (Owner) ──────────────────────────
-// Sinkron: nonaktifkan cabang → Subscription.status juga jadi 'nonaktif'.
-// Aktifkan lagi → JANGAN otomatis balikin status subscription; Owner harus
-// lewat perpanjangan/konfirmasi bayar.
+// Dimatikan: tidak dihitung di tagihan berikutnya. Dinyalakan lagi: bebas selama masanya
+// belum lewat, kalau sudah lewat cabang menunggu pembayaran dulu.
 exports.toggleCabang = async (req, res) => {
   try {
     const owner = req.user;
@@ -1255,22 +1282,51 @@ exports.toggleCabang = async (req, res) => {
     if (!cabang) {
       return res.status(403).json({ success: false, message: 'Cabang bukan milik kamu' });
     }
+    const sub = await Subscription.findOne({ cabang: cabang._id });
 
-    cabang.isActive = !cabang.isActive;
-    await cabang.save();
-
-    if (!cabang.isActive) {
-      await Subscription.updateOne(
-        { cabang: cabang._id },
-        { $set: { status: 'nonaktif' } }
-      );
+    if (cabang.isActive) {
+      if (sub && sub.status !== 'nonaktif') { sub.sebelumMati = sub.status; sub.status = 'nonaktif'; }
+      if (sub) { sub.menungguBayar = false; await sub.save(); }
+      cabang.isActive = false;
+    } else {
+      const bolehLangsung = !sub || gratisSelamanya(sub) || (!sub.menungguBayar && sub.expiredAt > new Date());
+      if (!bolehLangsung) {
+        sub.status = 'nonaktif';
+        sub.menungguBayar = true;
+        await sub.save();
+        const { jumlah } = hitungTagihan(await langgananOwner(owner._id), await PengaturanPlatform.ambil());
+        return res.status(400).json({
+          success: false, kode: 'PERLU_BAYAR',
+          message: `Cabang ${cabang.nama} menyala lagi setelah pembayaran ${rupiah(jumlah)} dikonfirmasi.`,
+        });
+      }
+      if (sub?.status === 'nonaktif') { sub.status = sub.sebelumMati || 'aktif'; sub.sebelumMati = undefined; await sub.save(); }
+      cabang.isActive = true;
     }
+    await cabang.save();
 
     res.json({
       success: true,
       message: `Cabang ${cabang.nama} ${cabang.isActive ? 'diaktifkan' : 'dinonaktifkan'}`,
       data: cabang,
     });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// Cabang yang menunggu pembayaran tidak jadi dibuka: dikeluarkan dari tagihan.
+exports.batalkanCabang = async (req, res) => {
+  try {
+    const { cabangId } = req.params;
+    if (!mongoose.isValidObjectId(cabangId)) return res.status(400).json({ success: false, message: 'Cabang tidak valid' });
+    const cabang = await Cabang.findOne({ _id: cabangId, owner: req.user._id });
+    if (!cabang) return res.status(403).json({ success: false, message: 'Cabang bukan milik kamu' });
+    const sub = await Subscription.findOne({ cabang: cabang._id, status: 'nonaktif' });
+    if (cabang.isActive || !sub) return res.status(400).json({ success: false, message: 'Cabang ini tidak sedang menunggu pembayaran' });
+    sub.menungguBayar = false;
+    await sub.save();
+    res.json({ success: true, message: `Cabang ${cabang.nama} tidak lagi ditagih` });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -1670,7 +1726,7 @@ exports.getClosingRiwayat = async (req, res) => {
     if (type && ['cash', 'produk'].includes(type)) query.type = type;
     if (dateStart || dateEnd) {
       query.tanggal = {};
-      if (dateStart) query.tanggal.$gte = new Date(dateStart);
+      if (dateStart) query.tanggal.$gte = awalHari(dateStart);
       if (dateEnd)   { const e = new Date(dateEnd); e.setHours(23,59,59,999); query.tanggal.$lte = e; }
     }
 
@@ -1745,7 +1801,7 @@ exports.getPembelianRiwayat = async (req, res) => {
     if (supplier) query.supplier = new RegExp(supplier, 'i');
     if (dateStart || dateEnd) {
       query.tanggal = {};
-      if (dateStart) query.tanggal.$gte = new Date(dateStart);
+      if (dateStart) query.tanggal.$gte = awalHari(dateStart);
       if (dateEnd)   { const e = new Date(dateEnd); e.setHours(23,59,59,999); query.tanggal.$lte = e; }
     }
 
@@ -1850,17 +1906,17 @@ exports.getOwnerReportsMonthly = async (req, res) => {
     const fMatch  = { date: { $gte: yearStart, $lte: yearEnd }, cabang: { $in: cabangIds } };
 
     // Scope khusus untuk breakdownMode kalau month diisi.
-    // Pakai $month (UTC) supaya konsisten dengan txPerMonth yang group $month — kalau slicing pakai
+    // Pakai $month (WIB) supaya konsisten dengan txPerMonth yang group $month — kalau slicing pakai
     // new Date(year, m-1, 1) local, tx di ujung bulan bisa geser bucket dan sum breakdown tidak match months[m-1].
     const modeMatch = month
-      ? { ...txMatch, $expr: { $eq: [{ $month: '$transactionDate' }, month] } }
+      ? { ...txMatch, $expr: { $eq: [{ $month: { date: '$transactionDate', timezone: 'Asia/Jakarta' } }, month] } }
       : txMatch;
 
     const [txPerMonth, finPerMonth, modeAgg] = await Promise.all([
       Transaction.aggregate([
         { $match: txMatch },
         { $group: {
-            _id: { $month: '$transactionDate' },
+            _id: { $month: { date: '$transactionDate', timezone: 'Asia/Jakarta' } },
             omset:      { $sum: '$total' },
             labaKotor:  { $sum: '$totalProfit' },
             jumlahTx:   { $sum: 1 },
@@ -1871,7 +1927,7 @@ exports.getOwnerReportsMonthly = async (req, res) => {
       Finance.aggregate([
         { $match: { ...fMatch, type: { $in: ['pemasukan', 'pengeluaran'] } } },
         { $group: {
-            _id: { bulan: { $month: '$date' }, type: '$type', category: '$category' },
+            _id: { bulan: { $month: { date: '$date', timezone: 'Asia/Jakarta' } }, type: '$type', category: '$category' },
             total: { $sum: '$amount' }
         }}
       ]),
@@ -1996,13 +2052,8 @@ exports.getOwnerNotifications = async (req, res) => {
     const cabangName = (id) => cabangMap.get(String(id))?.nama || '-';
 
     const [subs, lowStock, voids, servicesPending, piutangs, closings, pengajuanIzin, pengajuanLembur, produkBerstok] = await Promise.all([
-      // (a) Subscription expiring — hariTersisa <= 7
-      Subscription.find({
-        owner: owner._id,
-        cabang: { $in: cabangIds },
-        $or: [{ status: { $ne: 'gratis' } }, { jenis: 'pertama' }], // termasuk masa gratis 30 hari
-        expiredAt: { $ne: null, $lte: new Date(now.getTime() + 7 * 86400000) },
-      }).select('cabang status expiredAt jenis').lean(),
+      // (a) Langganan semua cabang, dihitung jadi satu tagihan
+      langgananOwner(owner._id),
 
       // (b) Stok menipis — lintas semua cabang owner
       Product.find({
@@ -2113,39 +2164,24 @@ exports.getOwnerNotifications = async (req, res) => {
       });
     }
 
-    // (a) Subscription
-    for (const s of subs) {
-      const hariTersisa = Math.ceil((new Date(s.expiredAt) - now) / 86400000);
-      const cNama = cabangName(s.cabang);
-      // Waktu peringatan ini mulai berlaku (H-7, H-3, lalu hari habisnya), bukan tanggal
-      // habisnya: tanggal yang masih di depan membuat lonceng menyala terus.
-      const mulai = new Date(new Date(s.expiredAt).getTime()
-        - (hariTersisa <= 0 ? 0 : hariTersisa <= 3 ? 3 : 7) * 86400000);
-      let severity = 'warning';
-      let title = `Subscription "${cNama}" akan expired`;
-      let message;
-      if (hariTersisa <= 0) {
-        severity = 'danger';
-        title = `Subscription "${cNama}" sudah expired`;
-        message = `Cabang berpotensi dinonaktifkan. Segera lakukan pembayaran.`;
-      } else if (hariTersisa <= 3) {
-        severity = 'danger';
-        message = `Sisa ${hariTersisa} hari. Segera lakukan pembayaran perpanjangan.`;
-      } else {
-        message = `Sisa ${hariTersisa} hari sebelum expired.`;
-      }
-      if (masaCoba(s)) {
-        title = `Masa gratis "${cNama}" ${hariTersisa <= 0 ? 'sudah habis' : 'hampir habis'}`;
-        message = `${hariTersisa <= 0 ? '' : `Sisa ${hariTersisa} hari. `}Untuk lanjut, buka menu Cabang lalu lakukan pembayaran.`;
-      }
+    const tagihan = hitungTagihan(subs, await PengaturanPlatform.ambil(), { kini: now });
+    // (a) Tagihan: satu pemberitahuan untuk semua cabang.
+    // Waktunya saat peringatan mulai berlaku (H-7, H-3, lalu hari habisnya), bukan tanggal
+    // jatuh temponya: tanggal yang masih di depan membuat lonceng menyala terus.
+    if (tagihan.ditagih.length && !['menunggu', 'aktif', 'gratis'].includes(tagihan.keadaan)) {
+      const hariTersisa = Math.ceil((tagihan.tanggal - now) / 86400000);
+      const tgl = tagihan.tanggal.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', timeZone: 'Asia/Jakarta' });
+      const n = tagihan.ditagih.length;
       items.push({
-        id: `sub-${s.cabang}`,
+        id: 'tagihan',
         type: 'subscription',
-        severity,
-        title,
-        message,
-        meta: { cabangId: s.cabang, cabangNama: cNama, expiredAt: s.expiredAt, hariTersisa },
-        createdAt: mulai,
+        severity: hariTersisa <= 3 ? 'danger' : 'warning',
+        title: tagihan.coba
+          ? `Masa gratis ${hariTersisa <= 0 ? 'sudah habis' : 'hampir habis'}`
+          : `Tagihan KonterA ${hariTersisa <= 0 ? 'sudah lewat jatuh tempo' : `jatuh tempo ${tgl}`}`,
+        message: `${hariTersisa <= 0 ? '' : `Sisa ${hariTersisa} hari. `}${rupiah(tagihan.jumlah)}${n > 1 ? ` untuk ${n} cabang` : ''}. Buka menu Cabang untuk membayar.`,
+        meta: { expiredAt: tagihan.tanggal, hariTersisa },
+        createdAt: new Date(+tagihan.tanggal - (hariTersisa <= 0 ? 0 : hariTersisa <= 3 ? 3 : 7) * 86400000),
       });
     }
 

@@ -7,6 +7,7 @@ const Subscription = require('../models/Subscription');
 const PengaturanPlatform = require('../models/PengaturanPlatform');
 const { MASA_COBA, masaCoba } = require('../utils/tarif');
 const { BATAS_COBA, hitungTagihan, aturanTambah, gratisSelamanya, untukLayar } = require('../utils/tagihan');
+const { kunciDari } = require('../utils/promo');
 const jwt          = require('jsonwebtoken');
 const { hitungModalCabang, tanggalWIB } = require('../utils/modalHarian');
 const ipaymu = require('../utils/ipaymu');
@@ -76,14 +77,15 @@ exports.register = async (req, res) => {
     await owner.save();
 
     // Cabang pertama gratis 30 hari, sesudahnya berbayar
-    const { hargaPertama } = await PengaturanPlatform.ambil();
+    const tarif = await PengaturanPlatform.ambil();
     await Subscription.create({
       owner: owner._id,
       cabang: cabang._id,
       status: 'gratis',
       jenis: 'pertama',
       expiredAt: new Date(Date.now() + MASA_COBA * 86400000),
-      harga: hargaPertama,
+      harga: tarif.hargaPertama,
+      kunci: kunciDari(tarif),
     });
 
     const token = jwt.sign({ id: owner._id }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRE });
@@ -184,6 +186,7 @@ exports.requestTambahCabang = async (req, res) => {
       cabang: cabang._id,
       jenis: 'tambahan',
       harga: tarif.hargaTambahan,
+      kunci: kunciDari(tarif),
       ...(aturan.cara === 'gratis' ? { status: 'gratis' }
         : langsung ? { status: semula.coba ? 'gratis' : 'aktif', expiredAt: aturan.sampai }
         : { status: 'nonaktif', menungguBayar: true }),

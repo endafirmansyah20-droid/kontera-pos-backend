@@ -10,6 +10,7 @@ const backup = require('../utils/backupOtomatis');
 const { PILIHAN_BULAN, hitungTagihan, untukLayar } = require('../utils/tagihan');
 const { perpanjang } = require('../utils/bayarLangganan');
 const PembayaranQris = require('../models/PembayaranQris');
+const { periksaPromo } = require('../utils/promo');
 const { ukur } = require('../utils/kapasitasDb');
 const { catatAktivitas } = require('../utils/aktivitas');
 
@@ -204,20 +205,39 @@ exports.jadikanGratis = aman(async (req, res) => {
   res.json({ success: true, message: `${sub.cabang?.nama || 'Toko'} sekarang gratis` });
 });
 
+const hargaUntukLayar = async () => {
+  const { hargaPerBulan, normalPertama, normalTambahan, hargaPertama, hargaTambahan, promo, promoAktif, durasi } = await PengaturanPlatform.ambil();
+  return { hargaPerBulan, normalPertama, normalTambahan, hargaPertama, hargaTambahan, promo, promoAktif, durasi };
+};
 exports.ambilHarga = aman(async (req, res) => {
-  const { hargaPerBulan, hargaPertama, hargaTambahan, durasi } = await PengaturanPlatform.ambil();
-  res.json({ success: true, data: { hargaPerBulan, hargaPertama, hargaTambahan, durasi } });
+  res.json({ success: true, data: await hargaUntukLayar() });
+});
+
+exports.simpanPromo = aman(async (req, res) => {
+  const { promo, salah } = periksaPromo(req.body?.promo);
+  if (salah) return tolak(res, salah);
+  await PengaturanPlatform.updateOne({ _id: 'platform' }, { $set: { promo } }, { upsert: true });
+  await catatAktivitas(req.user, `Promo langganan diubah: ${promo.map(p => `${p.nama} ${p.persen}% (${tanggal(p.mulai)} sampai ${tanggal(p.sampai)})`).join(', ') || 'tidak ada promo'}`.slice(0, 300));
+  res.json({ success: true, data: await hargaUntukLayar() });
+});
+
+// Tanpa login, untuk halaman depan dan tanya jawab.
+exports.hargaPublik = aman(async (req, res) => {
+  const { normalPertama, normalTambahan, hargaPertama, hargaTambahan, promoAktif } = await PengaturanPlatform.ambil();
+  res.json({ success: true, data: { normalPertama, normalTambahan, hargaPertama, hargaTambahan, promo: promoAktif } });
 });
 
 exports.simpanHarga = aman(async (req, res) => {
   const lama = await PengaturanPlatform.ambil();
-  const [hargaPerBulan, hargaPertama, hargaTambahan] = ['hargaPerBulan', 'hargaPertama', 'hargaTambahan'].map(k => Number(req.body[k] ?? lama[k]));
-  if (![hargaPerBulan, hargaPertama, hargaTambahan].every(h => Number.isInteger(h) && h >= 1000 && h <= 10000000)) return tolak(res, 'Harga per bulan minimal Rp 1.000');
+  // Aplikasi lama mengirim harga sesudah potongan. Jangan sampai tersimpan sebagai harga normal.
+  if (req.body.normalPertama === undefined) return tolak(res, 'Pengaturan harga sudah berubah. Perbarui atau muat ulang aplikasi dulu.');
+  const [hargaPerBulan, normalPertama, normalTambahan] = ['hargaPerBulan', 'normalPertama', 'normalTambahan'].map(k => Number(req.body[k] ?? lama[k]));
+  if (![hargaPerBulan, normalPertama, normalTambahan].every(h => Number.isInteger(h) && h >= 1000 && h <= 10000000)) return tolak(res, 'Harga per bulan minimal Rp 1.000');
   const durasi = [...new Set((Array.isArray(req.body.durasi) ? req.body.durasi : []).map(Number))].sort((a, b) => a - b);
   if (!durasi.length || durasi.length > 6 || !durasi.every(n => Number.isInteger(n) && n >= 1 && n <= 24)) return tolak(res, 'Isi 1 sampai 6 pilihan lama langganan, masing-masing 1 sampai 24 bulan');
-  await PengaturanPlatform.updateOne({ _id: 'platform' }, { $set: { hargaPerBulan, hargaPertama, hargaTambahan, durasi } }, { upsert: true });
-  await catatAktivitas(req.user, `Harga langganan diubah: cabang pertama ${rupiah(hargaPertama)}, cabang tambahan ${rupiah(hargaTambahan)}, toko lama ${rupiah(hargaPerBulan)} per bulan`);
-  res.json({ success: true, data: { hargaPerBulan, hargaPertama, hargaTambahan, durasi } });
+  await PengaturanPlatform.updateOne({ _id: 'platform' }, { $set: { hargaPerBulan, normalPertama, normalTambahan, durasi } }, { upsert: true });
+  await catatAktivitas(req.user, `Harga langganan diubah: harga normal cabang pertama ${rupiah(normalPertama)}, cabang tambahan ${rupiah(normalTambahan)}, toko lama ${rupiah(hargaPerBulan)} per bulan`);
+  res.json({ success: true, data: await hargaUntukLayar() });
 });
 
 exports.kapasitas = aman(async (req, res) => { res.json({ success: true, data: await ukur() }); });

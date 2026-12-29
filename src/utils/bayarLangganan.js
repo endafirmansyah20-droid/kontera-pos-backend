@@ -11,7 +11,7 @@ async function perpanjang({ t, bulan, jumlah, owner, langganan, oleh, cara, orde
   const mulai = t.jatuhTempo && t.jatuhTempo > kini ? t.jatuhTempo : kini;
   const sampai = tambahBulan(mulai, bulan);
   for (const c of t.ditagih) {
-    await Subscription.updateOne({ _id: c.langganan }, { $set: { status: 'aktif', expiredAt: sampai, harga: c.harga }, $unset: { menungguBayar: 1, sebelumMati: 1 } }, { session: sesi });
+    await Subscription.updateOne({ _id: c.langganan }, { $set: { status: 'aktif', expiredAt: sampai, harga: c.harga, ...(c.kunci && { kunci: c.kunci }) }, $unset: { menungguBayar: 1, sebelumMati: 1 } }, { session: sesi });
   }
   await Cabang.updateMany({ _id: { $in: t.ditagih.map(c => c.cabang) } }, { $set: { isActive: true } }, { session: sesi });
   const nama = t.ditagih[0].nama + (t.ditagih.length > 1 ? ` dan ${t.ditagih.length - 1} cabang lain` : '');

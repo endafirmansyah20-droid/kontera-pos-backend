@@ -20,7 +20,8 @@ const tunda = (ms) => new Promise(r => setTimeout(r, ms));
 // Uang sudah dipastikan masuk. Langganan diperpanjang hanya kalau tagihannya masih sama dengan
 // yang dilihat owner; kalau tidak, ditandai untuk superadmin supaya uangnya tidak hilang.
 async function terimaUang(id, { cocok, dibayarPada }) {
-  const tarif = await PengaturanPlatform.ambil();
+  // Harga saat QR dibuat: promo yang berganti sebelum dibayar tidak mengubah tagihannya.
+  const tarif = await PengaturanPlatform.ambil((await PembayaranQris.findById(id).select('dihitungPada').lean())?.dihitungPada);
   const sesi = await mongoose.startSession();
   let hasil = null;
   try {
@@ -78,9 +79,9 @@ const masihBisa = (q, t, p) => q.status === 'menunggu' && q.kode === t.kode && q
 // Mengembalikan QR yang masih berlaku, atau membuat yang baru. null = tidak ada tagihan.
 // `bulan` kosong (aplikasi lama) = pembayaran paling sedikit.
 async function ambilQris(owner, bulan) {
-  const tarif = await PengaturanPlatform.ambil();
   for (let coba = 0; coba < 20; coba += 1) {
     const kini = new Date();
+    const tarif = await PengaturanPlatform.ambil(kini);
     const t = hitungTagihan(await langgananPemilik(owner._id), tarif, { kini });
     if (!t.ditagih.length || t.jumlah < 1) return null;
     const p = t.pilihan.find(x => x.bulan === (bulan ?? t.minBulan)) || t.pilihan[0]; // susulan bisa saja baru lunas

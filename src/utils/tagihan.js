@@ -4,6 +4,11 @@
 // - Selama masa gratis (belum pernah bayar) hanya BATAS_COBA cabang; berikutnya menunggu pembayaran.
 // - Cabang yang dimatikan owner tidak dihitung. Kalau masanya sudah lewat, menyalakannya harus bayar dulu.
 // - Cabang gratis selamanya tidak pernah ditagih.
+// - Yang daftar saat promo tetap memakai harga promonya. Hilang kalau telat lebih dari BATAS_KUNCI hari,
+//   lalu ikut harga yang berlaku saat itu.
+const { KUNCI_AWAL, kunciDari } = require('./promo');
+
+const BATAS_KUNCI = 30; // hari
 const BATAS_COBA = 2; // termasuk toko pertama
 const PILIHAN_BULAN = [1, 2, 3]; // lama bayar yang bisa dipilih owner
 const WIB = 7 * 3600000;
@@ -44,6 +49,13 @@ function bulanKurang(mulai, sampai) {
   return n;
 }
 
+// Sudah berhenti membayar terlalu lama, jadi harga promonya tidak dipegang lagi.
+function lepasKunci(c, kini) {
+  if (!['aktif', 'coba', 'menunggu'].includes(c.keadaan)) return false;
+  const acuan = c.sub.expiredAt || c.sub.createdAt;
+  return !!acuan && kini - new Date(acuan) > BATAS_KUNCI * HARI;
+}
+
 /**
  * subs: semua langganan milik SATU pemilik, `cabang` berisi { _id, nama, isActive }.
  * ikut: id langganan gratis yang mau dijadikan berbayar (superadmin).
@@ -62,9 +74,13 @@ function hitungTagihan(subs, tarif, { kini = new Date(), ikut = null } = {}) {
   // Harga: satu cabang memakai harga pertama, sisanya harga tambahan. Langganan lama (tanpa `jenis`) memakai harga lamanya.
   let pertamaTerpakai = semua.some(c => c.keadaan === 'gratis' || (ditagih.includes(c) && !c.sub.jenis));
   for (const c of ditagih) {
-    if (!c.sub.jenis) c.harga = tarif.hargaPerBulan;
-    else if (!pertamaTerpakai) { c.harga = tarif.hargaPertama; pertamaTerpakai = true; }
-    else c.harga = tarif.hargaTambahan;
+    if (!c.sub.jenis) { c.harga = tarif.hargaPerBulan; c.normal = c.harga; continue; }
+    const tempat = pertamaTerpakai ? 'tambahan' : 'pertama';
+    pertamaTerpakai = true;
+    const normal = tempat === 'pertama' ? tarif.normalPertama : tarif.normalTambahan;
+    c.kunci = lepasKunci(c, kini) ? kunciDari(tarif) : c.sub.kunci || KUNCI_AWAL;
+    c.harga = c.kunci[tempat] ?? normal;
+    c.normal = Math.max(normal, c.harga); // untuk menampilkan potongannya
   }
 
   const waktu = jalan.map(c => +new Date(c.berlakuSampai || 0)).filter(Boolean);
@@ -126,4 +142,4 @@ const untukLayar = ({ semua, ditagih, ...t }) => ({
   cabang: semua.map(({ sub, ...c }) => c),
 });
 
-module.exports = { BATAS_COBA, PILIHAN_BULAN, tambahBulan, hitungTagihan, aturanTambah, gratisSelamanya, untukLayar };
+module.exports = { BATAS_COBA, BATAS_KUNCI, PILIHAN_BULAN, tambahBulan, hitungTagihan, aturanTambah, gratisSelamanya, untukLayar };

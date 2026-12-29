@@ -10,6 +10,8 @@ const subscriptionSchema = new mongoose.Schema({
   menungguBayar: { type: Boolean }, // belum bisa dipakai sampai tagihan pemiliknya dibayar
   sebelumMati:   { type: String, enum: ['aktif', 'gratis'] }, // status sebelum owner mematikan cabangnya
   harga:      { type: Number, default: 30000 },
+  // Harga promo yang dipegang sejak daftar, lihat utils/promo.js. promo kosong = ikut harga normal.
+  kunci:      { type: new mongoose.Schema({ promo: String, pertama: Number, tambahan: Number }, { _id: false }), default: undefined },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Subscription', subscriptionSchema);

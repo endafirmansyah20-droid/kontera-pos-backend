@@ -91,6 +91,7 @@ app.use('/api/gaji', require('./routes/gaji'));
 app.use('/api/kritik-saran', require('./routes/kritikSaran'));
 app.use('/api/pengumuman', require('./routes/pengumuman'));
 app.use('/api/superadmin', require('./routes/superadmin'));
+app.get('/api/harga', require('./controllers/superadminController').hargaPublik);
 app.use('/api/fitur', require('./routes/fitur'));
 app.use('/api/kartu-sim', require('./routes/kartuSim'));
 app.use('/api/pembayaran', require('./routes/pembayaran'));

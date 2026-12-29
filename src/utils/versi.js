@@ -3,7 +3,7 @@ const Pengumuman = require('../models/Pengumuman');
 
 // Naikkan setiap kali web dirilis / APK baru dipasang di kontera.id.
 // Pasangannya di frontend: src/utils/versi.js dan android/app/build.gradle.
-const TERBARU = { web: '1.7', apk: '1.6' };
+const TERBARU = { web: '1.8', apk: '1.7' };
 
 const SEJAM     = 3600000;
 const DUA_PEKAN = 14 * 24 * SEJAM;

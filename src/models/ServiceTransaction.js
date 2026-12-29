@@ -73,10 +73,12 @@ serviceTransactionSchema.pre('save', async function (next) {
   if (this.invoiceNumber) return next();
   const today = new Date();
   const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
-  const count = await this.constructor.countDocuments({
-    invoiceNumber: new RegExp(`^SRV-${dateStr}-`)
-  });
-  this.invoiceNumber = `SRV-${dateStr}-${String(count + 1).padStart(4, '0')}`;
+  // Lanjut dari nomor terakhir, bukan dari jumlah: kalau ada yang terhapus, jumlah menunjuk nomor yang sudah dipakai.
+  const last = await this.constructor.findOne(
+    { invoiceNumber: new RegExp(`^SRV-${dateStr}-`) }, { invoiceNumber: 1 }, { sort: { invoiceNumber: -1 } }
+  ).lean();
+  const nomor = (parseInt(last?.invoiceNumber.split('-').pop(), 10) || 0) + 1;
+  this.invoiceNumber = `SRV-${dateStr}-${String(nomor).padStart(4, '0')}`;
   next();
 });
 

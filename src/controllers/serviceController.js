@@ -6,6 +6,7 @@ const ServiceClosing     = require('../models/ServiceClosing');
 const SparePartStock     = require('../models/SparePartStock');
 const SparePartLog       = require('../models/SparePartLog');
 const { Customer, Settings } = require('../models/index');
+const { ulangiJikaInvoiceBentrok } = require('../utils/nomorKembar');
 
 // ─── Status label ─────────────────────────────────────────────────────────
 const STATUS_LABEL = {
@@ -114,7 +115,7 @@ exports.create = async (req, res) => {
         });
       }
 
-      await doc.save({ session });
+      await doc.save({ session }).catch(ulangiJikaInvoiceBentrok);
 
       if (logTrail.length > 0) {
         await SparePartLog.create(

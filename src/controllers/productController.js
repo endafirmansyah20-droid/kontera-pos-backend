@@ -4,6 +4,7 @@ const Cabang = require('../models/Cabang');
 const { StockLog } = require('../models/index');
 const KategoriProduk = require('../models/KategoriProduk');
 const { kategoriSah, kunciKategori } = require('../utils/kategoriProduk');
+const { dalamTransaksi } = require('../utils/saldo');
 
 const KATEGORI_SALAH = 'Kategori tidak ada di daftar. Pilih kategori lain.';
 
@@ -321,20 +322,24 @@ exports.addStock = async (req, res) => {
     if (!qty || qty <= 0)   return res.status(400).json({ success: false, message: 'Jumlah stok harus lebih dari 0' });
     if (!price || price < 0) return res.status(400).json({ success: false, message: 'Harga modal tidak valid' });
 
-    const product = await Product.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
-    if (!product) return res.status(404).json({ success: false, message: 'Produk tidak ditemukan' });
-    if (product.type !== 'fisik') return res.status(400).json({ success: false, message: 'Hanya produk fisik yang memiliki stok' });
-
     const batchData = { quantity: qty, remainingQty: qty, purchasePrice: price };
     if (expiryDate) batchData.expiryDate = new Date(expiryDate);
 
-    product.stockBatches.push(batchData);
-    product.stock = (product.stock || 0) + qty;
-    await product.save();
+    // Satu transaksi database, supaya tidak saling menimpa dengan penjualan pada saat yang sama.
+    const product = await dalamTransaksi(async (session) => {
+      const p = await Product.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).session(session);
+      if (!p) throw Object.assign(new Error('Produk tidak ditemukan'), { status: 404 });
+      if (p.type !== 'fisik') throw Object.assign(new Error('Hanya produk fisik yang memiliki stok'), { status: 400 });
 
-    await StockLog.create({
-      product: product._id, productCode: product.code, productName: product.name,
-      type: 'masuk', quantity: qty, purchasePrice: price, notes, createdBy: req.user._id
+      p.stockBatches.push(batchData);
+      p.stock = (p.stock || 0) + qty;
+      await p.save({ session });
+
+      await StockLog.create([{
+        product: p._id, productCode: p.code, productName: p.name,
+        type: 'masuk', quantity: qty, purchasePrice: price, notes, createdBy: req.user._id
+      }], { session });
+      return p;
     });
 
     const io = req.app.get('io');
@@ -342,7 +347,7 @@ exports.addStock = async (req, res) => {
 
     res.json({ success: true, data: product, message: 'Stok berhasil ditambahkan' });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message });
   }
 };
 

@@ -8,6 +8,7 @@ const Saldo = require('../models/Saldo');
 const MutasiSaldo = require('../models/MutasiSaldo');
 const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
 const { deductStockFIFO } = require('../utils/stokFifo');
+const { ulangiJikaInvoiceBentrok } = require('../utils/nomorKembar');
 const { susunCampuran, catatCampuran } = require('../utils/bayarCampuran');
 const { batalkanPiutang, sesuaikanPiutang, cariPiutang } = require('../utils/piutangTransaksi');
 const { Customer, Finance, StockLog } = require('../models/index');
@@ -16,14 +17,6 @@ const { Customer, Finance, StockLog } = require('../models/index');
 // tidak ada di cabang tersebut, jangan mengambil akun bernama sama milik toko lain.
 const cabangTransaksi = (transaction, req) =>
   transaction.cabang ? { cabang: transaction.cabang } : (req.cabangFilter || {});
-
-// Dua penjualan di detik yang sama bisa mendapat nomor invoice yang sama. Ditandai
-// sebagai gangguan sementara supaya withTransaction mengulang dari awal dengan nomor
-// berikutnya; percobaan yang bentrok dibatalkan utuh, jadi tidak ada yang dobel.
-const ulangiJikaInvoiceBentrok = (err) => {
-  if (err.code === 11000 && err.keyPattern?.invoiceNumber) err.addErrorLabel('TransientTransactionError');
-  throw err;
-};
 
 // Izin batal/edit dari Owner. Karyawan yang diizinkan pun hanya untuk transaksi hari ini (WIB).
 // Mengembalikan pesan penolakan, atau null kalau boleh.

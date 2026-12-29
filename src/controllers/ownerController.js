@@ -1742,7 +1742,10 @@ exports.getClosingRiwayat = async (req, res) => {
     const scope = await scopeOwnerCabangs(req);
     if (scope.error) return res.status(scope.error.status).json({ success: false, message: scope.error.message });
 
-    const { type, dateStart, dateEnd } = req.query;
+    const { type } = req.query;
+    // Halaman Laporan (termasuk APK yang sudah terpasang) mengirim startDate/endDate.
+    const dateStart = req.query.dateStart || req.query.startDate;
+    const dateEnd   = req.query.dateEnd   || req.query.endDate;
     const page  = Math.max(parseInt(req.query.page)  || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
     const skip  = (page - 1) * limit;
@@ -1752,7 +1755,7 @@ exports.getClosingRiwayat = async (req, res) => {
     if (dateStart || dateEnd) {
       query.tanggal = {};
       if (dateStart) query.tanggal.$gte = awalHari(dateStart);
-      if (dateEnd)   { const e = new Date(dateEnd); e.setHours(23,59,59,999); query.tanggal.$lte = e; }
+      if (dateEnd)   query.tanggal.$lt  = new Date(awalHari(dateEnd).getTime() + 864e5);
     }
 
     const [total, data] = await Promise.all([

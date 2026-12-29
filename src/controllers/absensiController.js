@@ -3,6 +3,8 @@ const Absensi  = require('../models/Absensi');
 const Cabang   = require('../models/Cabang');
 const User     = require('../models/User');
 const { publicUrl, removeByPublicUrl } = require('../utils/uploader');
+const { shiftPada, tanggalWIB } = require('../utils/jadwal');
+const { performaAbsensi } = require('../utils/performaAbsensi');
 
 // ── Konstanta ─────────────────────────────────────────────────────
 // Radius toleransi jarak check-in dari koordinat cabang (meter).
@@ -126,11 +128,13 @@ exports.checkIn = async (req, res) => {
       return res.status(409).json({ success: false, message: 'Sudah ada catatan absensi hari ini' });
     }
 
+    const shift = await shiftPada(user._id, cabangId, tanggalWIB(now));
     const doc = await Absensi.create({
       user: user._id,
       cabang: cabangId,
       tanggal,
       status: 'hadir',
+      ...(shift && { shift: { nama: shift.nama, mulai: shift.mulai, selesai: shift.selesai } }),
       checkIn: { waktu: now, lokasi, fotoUrl, wajah: tandaWajah(req.body) },
     });
 
@@ -786,6 +790,23 @@ exports.ownerDetailAbsensi = async (req, res) => {
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
+};
+
+// ── GET /api/owner/users/:userId/performa-absensi?bulan=YYYY-MM ──
+exports.ownerPerformaAbsensi = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+    const bulan = req.query.bulan || tanggalWIB().slice(0, 7);
+    if (!mongoose.isValidObjectId(userId) || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(bulan)) {
+      return res.status(400).json({ success: false, message: 'Karyawan atau bulan tidak valid' });
+    }
+    const user = await User.findOne({ _id: userId, role: { $in: ['admin', 'karyawan'] } }).select('cabang isActive createdAt').lean();
+    const cabangIds = (await Cabang.find({ owner: req.user._id }).select('_id').lean()).map(c => c._id);
+    if (!user?.cabang || !cabangIds.some(id => String(id) === String(user.cabang))) {
+      return res.status(403).json({ success: false, message: 'Bukan karyawan cabang Anda' });
+    }
+    res.json({ success: true, data: await performaAbsensi({ user, cabangIds, owner: req.user._id, bulan }) });
+  } catch (err) { next(err); }
 };
 
 // ── PATCH /api/owner/absensi/:id/approve ─────────────────────────

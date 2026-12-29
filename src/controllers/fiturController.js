@@ -44,8 +44,8 @@ exports.saklar = async (req, res, next) => {
 
     const nilai = Object.fromEntries(ids.map(id => [id, kena.includes(id) ? nyala : data.fitur[id][fitur]]));
     const sama = ids.every(id => nilai[id] === nilai[ids[0]]);
-    // Nilai umum dipakai juga oleh cabang yang dibuat nanti.
-    const umum = sama ? nilai[ids[0]] : (aturan?.fitur?.[fitur]?.nyala ?? true);
+    // Nilai umum dipakai juga oleh cabang yang dibuat nanti. Yang bawaannya mati tetap mati di cabang baru.
+    const umum = F.BAWAAN_MATI.includes(fitur) ? false : sama ? nilai[ids[0]] : (aturan?.fitur?.[fitur]?.nyala ?? true);
     const ubah = { [`fitur.${fitur}`]: { nyala: umum, kecuali: ids.filter(id => nilai[id] !== umum) } };
 
     if (fitur === 'absen') {

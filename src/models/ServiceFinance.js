@@ -11,6 +11,7 @@ const serviceFinanceSchema = new mongoose.Schema({
   notes:       { type: String, default: '' },
   cabang: { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang', index: true },
   isAuto:      { type: Boolean, default: false },
+  digabung:    { type: Boolean, default: false }, // uangnya masuk/keluar Kas Tunai retail, bukan kas servis
   serviceTransactionRef: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceTransaction', default: null },
 }, { timestamps: true });
 

@@ -369,8 +369,11 @@ exports.editUser = async (req, res) => {
     }
 
     if (cabangId !== undefined && String(cabangId) !== String(currentCabangId)) {
-      const targetCabang = await Cabang.findOne({ _id: cabangId, owner: owner._id });
+      const targetCabang = mongoose.isValidObjectId(cabangId) && await Cabang.findOne({ _id: cabangId, owner: owner._id });
       if (!targetCabang) return res.status(403).json({ success: false, message: 'Cabang tujuan bukan milik kamu' });
+      // Sama dengan syarat menambah karyawan: cabangnya harus sedang aktif.
+      const sub = targetCabang.isActive !== false && await Subscription.exists({ cabang: targetCabang._id, status: { $in: ['aktif', 'gratis'] } });
+      if (!sub) return res.status(403).json({ success: false, message: 'Cabang tujuan belum aktif' });
       user.cabang = targetCabang._id;
     }
 
@@ -849,7 +852,7 @@ async function buildTrendData({ cabangs, cabangIds, range }) {
     const series = cabangs.map(c => {
       const byDate = byCabang.get(String(c._id));
       return {
-        nama: c.nama, kode: c.kode,
+        id: String(c._id), nama: c.nama, kode: c.kode,
         omset: labels.map(t => byDate?.[t]?.omset || 0),
         laba:  labels.map(t => byDate?.[t]?.laba  || 0),
       };
@@ -891,7 +894,7 @@ async function buildTrendData({ cabangs, cabangIds, range }) {
       const row = byHour?.[h];
       if (row) { omset[h] = row.omset; laba[h] = row.laba; }
     }
-    return { nama: c.nama, kode: c.kode, omset, laba };
+    return { id: String(c._id), nama: c.nama, kode: c.kode, omset, laba };
   });
 
   return { labels, series };
@@ -1585,19 +1588,20 @@ exports.getServiceFinance = async (req, res) => {
       ]),
       ServiceFinance.aggregate([
         { $match: finQ },
-        { $group: { _id: '$type', total: { $sum: '$amount' } } },
+        { $group: { _id: '$type', total: { $sum: '$amount' }, digabung: { $sum: { $cond: ['$digabung', '$amount', 0] } } } },
       ]),
       ServiceFinance.countDocuments(listQ),
       ServiceFinance.find(listQ)
         .sort({ date: -1, createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .select('type amount description category date isAuto cabang')
+        .select('type amount description category date isAuto digabung cabang')
         .populate('cabang', 'nama')
         .lean(),
     ]);
 
     const jumlah = t => finAgg.find(f => f._id === t)?.total || 0;
+    const digabung = t => finAgg.find(f => f._id === t)?.digabung || 0;
     const omset            = omsetAgg[0]?.total || 0;
     const totalPemasukan   = jumlah('pemasukan');
     const totalPengeluaran = jumlah('pengeluaran');
@@ -1606,7 +1610,9 @@ exports.getServiceFinance = async (req, res) => {
       success: true,
       data: {
         omset, totalPemasukan, totalPengeluaran,
-        kasTunai:   totalPemasukan - totalPengeluaran,
+        // Uang yang digabung ke retail sudah ada di Kas Tunai cabang, jadi tidak dihitung lagi di kas servis.
+        kasTunai:   (totalPemasukan - digabung('pemasukan')) - (totalPengeluaran - digabung('pengeluaran')),
+        digabung:   digabung('pemasukan') - digabung('pengeluaran'),
         labaBersih: omset - totalPengeluaran,
         catatan, total, page, limit,
       }
@@ -2022,6 +2028,19 @@ exports.getOwnerReportsMonthly = async (req, res) => {
   }
 };
 
+
+// ── GET /api/owner/reports/monthly-detail?year=&month=&cabang=all|<id> ──
+// Rincian satu bulan. Hitungannya memakai laporan admin supaya angkanya sama.
+exports.getOwnerReportsMonthlyDetail = async (req, res) => {
+  try {
+    const scope = await scopeOwnerCabangs(req);
+    if (scope.error) return res.status(scope.error.status).json({ success: false, message: scope.error.message });
+    req.cabangFilter = { cabang: { $in: scope.scopedCabangIds } };
+    return require('./mainController').getMonthlyDetail(req, res);
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
 
 // ── Notifikasi Owner (on-demand compute lintas 6 kategori) ──────
 // State-based, tidak menyimpan history. Semua query dibatasi cabang milik owner.

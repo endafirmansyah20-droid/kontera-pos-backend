@@ -29,6 +29,7 @@ const financeSchema = new mongoose.Schema({
   reference: { type: String },
   sumberDana: { type: String, default: '' },     // akunId sumber dana (kosong = kas tunai)
   sumberDanaName: { type: String, default: '' }, // nama akun untuk tampilan
+  servisRef: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceFinance', index: true, sparse: true }, // salinan catatan Keuangan Servis yang digabung ke retail
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   cabang: { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang', index: true },
 }, { timestamps: true });

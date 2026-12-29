@@ -68,6 +68,7 @@ const transactionSchema = new mongoose.Schema({
   isVoid: { type: Boolean, default: false },
   isGrosir: { type: Boolean, default: false },
   cabang: { type: mongoose.Schema.Types.ObjectId, ref: 'Cabang', index: true },
+  servisRef: { type: mongoose.Schema.Types.ObjectId, ref: 'ServiceTransaction', index: true, sparse: true }, // penjualan dari servis yang digabung ke retail
   voidReason: { type: String },
   voidAt: { type: Date },
   voidBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },

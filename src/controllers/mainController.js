@@ -217,7 +217,7 @@ exports.createFinance = async (req, res) => {
     // Utang toko ke supplier dan piutang lain tetap boleh; yang ditutup hanya utang baru pelanggan.
     if (req.body.type === 'piutang' && req.body.category === 'Hutang Pelanggan' && !req.fitur.hutang) return tolak(res, PESAN_FITUR.hutang);
     const cabangId = req.user.role === 'superadmin' ? null : (req.user.cabang?._id || req.user.cabang || null);
-    const record = await Finance.create({ ...req.body, createdBy: req.user._id, cabang: cabangId });
+    const record = await Finance.create({ ...req.body, servisRef: undefined, createdBy: req.user._id, cabang: cabangId });
 
     // Update saldo akun sumber dana
     try {
@@ -251,6 +251,7 @@ exports.createFinance = async (req, res) => {
 };
 
 const { lunasiPenjualan } = require('../utils/piutangTransaksi');
+const { PESAN_DARI_SERVIS } = require('../utils/servisRetail');
 exports.updateFinance = async (req, res) => {
   const Saldo = require('../models/Saldo');
   const cabangQ = req.cabangFilter || {};
@@ -265,6 +266,7 @@ exports.updateFinance = async (req, res) => {
     await session.withTransaction(async () => {
       const oldRecord = await Finance.findOne({ _id: req.params.id, ...cabangQ }).session(session);
       if (!oldRecord) throw { status: 404, message: 'Data tidak ditemukan' };
+      if (oldRecord.servisRef) throw { status: 400, message: PESAN_DARI_SERVIS };
 
       const oldType    = oldRecord.type;
       const newType    = newData.type || oldType;
@@ -378,7 +380,7 @@ exports.updateFinance = async (req, res) => {
       }
 
       // Update record finance (buang field non-schema supaya tidak diserialisasi masuk)
-      const { metode: _m, akunId: _a, cabang: _c, ...persistData } = newData; // cabang catatan tidak boleh dipindah
+      const { metode: _m, akunId: _a, cabang: _c, servisRef: _s, ...persistData } = newData; // cabang catatan tidak boleh dipindah
       responseRecord = await Finance.findByIdAndUpdate(req.params.id, persistData, { new: true, session });
     });
 
@@ -402,6 +404,7 @@ exports.deleteFinance = async (req, res) => {
     await session.withTransaction(async () => {
       const record = await Finance.findOne({ _id: req.params.id, ...cabangQ }).session(session);
       if (!record) throw { status: 404, message: 'Data tidak ditemukan' };
+      if (record.servisRef) throw { status: 400, message: PESAN_DARI_SERVIS };
 
       const amount = parseFloat(record.amount) || 0;
       const sumberDana = record.sumberDana || '';
@@ -813,6 +816,8 @@ exports.getMonthlyDetail = async (req, res) => {
         byPayment,
         topProduk,
         breakdownMode,
+        keuangan: financeRecords.map(f => ({ type: f._id.type, category: f._id.category, total: f.total, count: f.count }))
+          .sort((a, b) => b.total - a.total),
       }
     });
   } catch (err) {

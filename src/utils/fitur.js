@@ -6,13 +6,16 @@ const ServiceTransaction = require('../models/ServiceTransaction');
 const Transaction = require('../models/Transaction');
 const { Settings } = require('../models/index');
 
-const FITUR = ['produk', 'plus', 'shift', 'grosir', 'hutang', 'poin', 'servis', 'absen'];
+const FITUR = ['produk', 'plus', 'shift', 'grosir', 'hutang', 'poin', 'servis', 'absen', 'servisGabung'];
+// Yang belum pernah diatur dianggap menyala, kecuali yang disebut di sini.
+const BAWAAN_MATI = ['servisGabung'];
+const bawaanFitur = () => Object.fromEntries(FITUR.map(k => [k, !BAWAAN_MATI.includes(k)]));
 // Izin yang tidak disebut untuk suatu peran tidak pernah bisa diberikan ke peran itu.
 const IZIN_BAWAAN = {
-  admin:    { laba: false, modal: false, koreksi: false, batal: true, edit: true, transfer: false },
+  admin:    { laba: false, modal: false, koreksi: false, batal: true, edit: true, transfer: false, jadwal: false },
   karyawan: { modal: false, batal: false, edit: false },
 };
-const NAMA_IZIN = ['laba', 'modal', 'koreksi', 'batal', 'edit', 'transfer'];
+const NAMA_IZIN = ['laba', 'modal', 'koreksi', 'batal', 'edit', 'transfer', 'jadwal'];
 const isiSemua = (daftar, nilai) => Object.fromEntries(daftar.map(k => [k, nilai]));
 const WIB = 7 * 36e5;
 
@@ -22,7 +25,7 @@ function statusCabang(aturan, cabangId, poinLama = true) {
   const hasil = {};
   for (const k of FITUR) {
     const a = aturan?.fitur?.[k];
-    hasil[k] = a ? a.nyala !== (a.kecuali || []).includes(id) : (k === 'poin' ? poinLama : true);
+    hasil[k] = a ? a.nyala !== (a.kecuali || []).includes(id) : (k === 'poin' ? poinLama : !BAWAAN_MATI.includes(k));
   }
   // Uang plus dipakai menutup stok minus saat closing produk, jadi selama itu menyala tetap dipisah.
   hasil.plus = hasil.plus || hasil.produk;
@@ -49,9 +52,9 @@ async function bacaCabang(cabangId, role) {
   // Cabang tanpa owner tidak punya orang yang bisa menyalakan izin, jadi dibiarkan seperti dulu.
   if (!cabang?.owner) {
     const izin = izinPeran(null, role);
-    if (role === 'admin') Object.assign(izin, isiSemua(NAMA_IZIN, true), { transfer: false }); // tanpa owner tidak ada cabang lain
+    if (role === 'admin') Object.assign(izin, isiSemua(NAMA_IZIN, true), { transfer: false, jadwal: false }); // tanpa owner tidak ada cabang lain, dan tidak ada yang mengatur jam shift
     if (role === 'karyawan') Object.assign(izin, { modal: true, batal: true, edit: true });
-    return { fitur: isiSemua(FITUR, true), izin };
+    return { fitur: bawaanFitur(), izin };
   }
   const [aturan, poinLama] = await Promise.all([
     PengaturanFitur.findOne({ owner: cabang.owner }).lean(), poinLamaCabang([cabang._id]),
@@ -87,13 +90,13 @@ async function untukUser(user) {
     }]));
     const semua = Object.values(fiturCabang);
     return {
-      fitur: Object.fromEntries(FITUR.map(k => [k, !semua.length || semua.some(c => c.fitur[k])])),
+      fitur: semua.length ? Object.fromEntries(FITUR.map(k => [k, semua.some(c => c.fitur[k])])) : bawaanFitur(),
       sisa: { servis: semua.reduce((t, c) => t + c.sisa.servis, 0), hutang: semua.reduce((t, c) => t + c.sisa.hutang, 0) },
       izin: izinPeran(null, 'owner'), fiturCabang,
     };
   }
   const cabangId = user.cabang?._id || user.cabang;
-  if (user.role === 'superadmin' || !cabangId) return { fitur: isiSemua(FITUR, true), izin: izinPeran(null, user.role), sisa: { servis: 0, hutang: 0 } };
+  if (user.role === 'superadmin' || !cabangId) return { fitur: bawaanFitur(), izin: izinPeran(null, user.role), sisa: { servis: 0, hutang: 0 } };
   const hasil = await bacaCabang(cabangId, user.role);
   const perlu = !hasil.fitur.servis || !hasil.fitur.hutang;
   const sisa = perlu ? await sisaPekerjaan([(await Cabang.findById(cabangId).select('_id').lean())._id]) : { servis: {}, hutang: {} };
@@ -123,6 +126,7 @@ const PESAN_IZIN = {
   koreksi: 'Koreksi saldo hanya untuk Owner. Minta Owner menyalakan izinnya.',
   batal:   'Anda belum diizinkan membatalkan transaksi. Minta admin atau Owner.',
   edit:    'Anda belum diizinkan mengubah transaksi. Minta admin atau Owner.',
+  jadwal:  'Jadwal hanya diatur Owner. Minta Owner menyalakan izinnya.',
 };
 const tolak = (res, message) => res.status(403).json({ success: false, message });
 const wajibFitur = (k) => (req, res, next) => (req.fitur[k] ? next() : tolak(res, PESAN_FITUR[k]));
@@ -173,6 +177,6 @@ const absenPernahMati = (riwayat, cabangId, mulai, akhir) => (riwayat || []).som
   && !(r.nyala && hariWIB(r.mati) === hariWIB(r.nyala)));
 
 module.exports = {
-  FITUR, IZIN_BAWAAN, statusCabang, poinLamaCabang, izinPeran, bacaCabang, sisaPekerjaan, untukUser,
+  FITUR, BAWAAN_MATI, IZIN_BAWAAN, statusCabang, poinLamaCabang, izinPeran, bacaCabang, sisaPekerjaan, untukUser,
   muatFitur, wajibFitur, wajibIzin, saringAngka, tolak, PESAN_FITUR, PESAN_IZIN, hariWIB, absenPernahMati,
 };

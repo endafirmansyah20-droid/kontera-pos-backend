@@ -8,11 +8,11 @@ const {
   getHourlyChart, getDashboardWidgets, getPenjualanAnalytics, toggleCabang, batalkanCabang,
   getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics, getServiceFinance,
   getClosingRiwayat, getClosingDetail,
-  getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly,
+  getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly, getOwnerReportsMonthlyDetail,
   getOwnerNotifications, setTargetCabang, getModalHarian
 } = require('../controllers/ownerController');
 const {
-  ownerListAbsensi, ownerSummaryAbsensi, ownerDetailAbsensi,
+  ownerListAbsensi, ownerSummaryAbsensi, ownerDetailAbsensi, ownerPerformaAbsensi,
   ownerApproveAbsensi, ownerSetCabangLokasi, ownerApproveLembur,
 } = require('../controllers/absensiController');
 const perangkatNotif = require('../controllers/perangkatNotifController');
@@ -56,6 +56,7 @@ router.get('/closing/:id',                        protect,         getClosingDet
 router.get('/pembelian-riwayat',                  protect,         getPembelianRiwayat);
 router.get('/pembelian/:id',                      protect,         getPembelianDetail);
 router.get('/reports/monthly',                    protect,         getOwnerReportsMonthly);
+router.get('/reports/monthly-detail',             protect,         getOwnerReportsMonthlyDetail);
 router.get('/notifications',                      protect,         getOwnerNotifications);
 router.post('/perangkat-notif',                   protect,         perangkatNotif.daftar);
 router.delete('/perangkat-notif',                 protect,         perangkatNotif.hapus);
@@ -64,6 +65,7 @@ router.delete('/perangkat-notif',                 protect,         perangkatNoti
 router.get('/absensi',                            protect, ownerOnly, ownerListAbsensi);
 router.get('/absensi/summary',                    protect, ownerOnly, ownerSummaryAbsensi);
 router.patch('/absensi/lembur/:lemburId/approve', protect, ownerOnly, ownerApproveLembur);
+router.get('/users/:userId/performa-absensi',     protect, ownerOnly, ownerPerformaAbsensi);
 router.get('/absensi/:id',                        protect, ownerOnly, ownerDetailAbsensi);
 router.patch('/absensi/:id/approve',              protect, ownerOnly, ownerApproveAbsensi);
 router.patch('/cabang/:id/lokasi',                protect, ownerOnly, ownerSetCabangLokasi);

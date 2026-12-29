@@ -49,6 +49,9 @@ const serviceTransactionSchema = new mongoose.Schema({
   isPaid:        { type: Boolean, default: false },
   paidAt:        { type: Date },
   paymentMethod: { type: String, default: 'cash' },
+  // Hanya diisi server, saat uang servis digabung ke retail (utils/servisRetail.js)
+  digabung:      { type: Boolean, default: false },
+  akunBayar:     { akunId: { type: String }, namaAkun: { type: String } }, // akun tujuan QRIS/transfer
 
   // ── Tanggal masuk & estimasi selesai ──────────────────────
   receivedAt:    { type: Date, default: Date.now },

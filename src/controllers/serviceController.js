@@ -7,6 +7,14 @@ const SparePartStock     = require('../models/SparePartStock');
 const SparePartLog       = require('../models/SparePartLog');
 const { Customer, Settings } = require('../models/index');
 const { ulangiJikaInvoiceBentrok } = require('../utils/nomorKembar');
+const { dalamTransaksi } = require('../utils/saldo');
+const { selaraskanServis, catatKeuangan, ubahKeuangan, hapusKeuangan } = require('../utils/servisRetail');
+
+// Cara bayar hanya diterapkan pada uang yang digabung ke retail; kolomnya diisi server.
+const pisahBayar = ({ paymentMethod, akunId, akunBayar, digabung, ...isi }) => ({
+  isi, bayar: paymentMethod === undefined ? undefined : { metode: paymentMethod, akunId },
+});
+const PESAN_OTOMATIS = 'Catatan ini dibuat otomatis dari servisnya. Ubah atau batalkan di Transaksi Servis.';
 
 // ─── Status label ─────────────────────────────────────────────────────────
 const STATUS_LABEL = {
@@ -85,7 +93,11 @@ exports.create = async (req, res) => {
     let saved;
 
     await session.withTransaction(async () => {
-      const doc = new ServiceTransaction({ ...req.body, createdBy: req.user._id, cabang: cabangId });
+      const { isi, bayar } = pisahBayar(req.body);
+      const doc = new ServiceTransaction({ ...isi, createdBy: req.user._id, cabang: cabangId });
+      // Servis yang langsung diambil saat dicatat: uangnya juga langsung masuk Kas Tunai.
+      const gabung = !!req.fitur.servisGabung && !!cabangId;
+      if (gabung && doc.status === 'diambil') Object.assign(doc, { isPaid: true, paidAt: new Date(), completedAt: new Date() });
 
       const items = Array.isArray(req.body.sparepartItems) ? req.body.sparepartItems : [];
       const logTrail = [];
@@ -130,6 +142,8 @@ exports.create = async (req, res) => {
         );
       }
 
+      if (gabung) await selaraskanServis(doc, { gabung, baru: true, bayar, user: req.user }, session);
+
       saved = doc;
     });
 
@@ -143,67 +157,72 @@ exports.create = async (req, res) => {
 
 // PUT /api/service/:id — update (termasuk ganti status)
 exports.update = async (req, res) => {
+  const session = await mongoose.startSession();
   try {
-    const doc = await ServiceTransaction.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) });
-    if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
+    let doc;
+    // Status, poin, dan uangnya disimpan bersama: kalau satu gagal, semuanya batal.
+    await session.withTransaction(async () => {
+      doc = await ServiceTransaction.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).session(session);
+      if (!doc) return;
 
-    delete req.body.cabang; // servis tidak boleh dipindah ke cabang lain
-    delete req.body.poinMember; // hanya diisi server
+      // servis tidak boleh dipindah ke cabang lain; poinMember hanya diisi server
+      const { cabang, poinMember, ...badan } = req.body;
+      const { isi, bayar } = pisahBayar(badan);
 
-    // Jika status berubah jadi 'diambil' dan belum dibayar → otomatis lunas
-    const { status, isPaid } = req.body;
-    if (status === 'diambil' && !doc.isPaid) {
-      req.body.isPaid = true;
-      req.body.paidAt = new Date();
-    }
-    if (isPaid && !doc.isPaid) {
-      req.body.paidAt = new Date();
-    }
+      // Jika status berubah jadi 'diambil' dan belum dibayar → otomatis lunas
+      const { status, isPaid } = isi;
+      if (status === 'diambil' && !doc.isPaid) {
+        isi.isPaid = true;
+        isi.paidAt = new Date();
+      }
+      if (isPaid && !doc.isPaid) {
+        isi.paidAt = new Date();
+      }
 
-    // Tracking tanggal selesai (diambil/batal). Hanya saat status benar-benar transisi.
-    if (status !== undefined && status !== doc.status) {
-      req.body.completedAt = (status === 'diambil' || status === 'batal') ? new Date() : null;
-    }
+      // Tracking tanggal selesai (diambil/batal). Hanya saat status benar-benar transisi.
+      if (status !== undefined && status !== doc.status) {
+        isi.completedAt = (status === 'diambil' || status === 'batal') ? new Date() : null;
+      }
 
-    // Status mundur dari 'diambil' → reset status bayar
-    if (doc.status === 'diambil' && status !== undefined && status !== 'diambil') {
-      req.body.isPaid = false;
-      req.body.paidAt = null;
-    }
+      // Status mundur dari 'diambil' → reset status bayar
+      if (doc.status === 'diambil' && status !== undefined && status !== 'diambil') {
+        isi.isPaid = false;
+        isi.paidAt = null;
+      }
 
-    const wasNotDiambil = doc.status !== 'diambil';
-    // Simpan nilai lama untuk hitung poin yang dulu diberikan saat 'diambil'
-    const prevTotalCost  = doc.totalCost;
-    const prevCustomerId = doc.customerId;
-    Object.assign(doc, req.body);
-    await doc.save();
+      const wasNotDiambil = doc.status !== 'diambil';
+      const belumDibayar = wasNotDiambil || !doc.isPaid || !(doc.totalCost > 0);
+      // Simpan nilai lama untuk hitung poin yang dulu diberikan saat 'diambil'
+      const prevTotalCost  = doc.totalCost;
+      const prevCustomerId = doc.customerId;
+      Object.assign(doc, isi);
+      await doc.save({ session });
 
-    // Beri poin ke member jika status baru jadi 'diambil' dan ada customerId
-    if (status === 'diambil' && wasNotDiambil && doc.customerId) {
-      try {
-        const settings   = await Settings.findOne({ cabang: doc.cabang });
+      // Beri poin ke member jika status baru jadi 'diambil' dan ada customerId
+      if (status === 'diambil' && wasNotDiambil && doc.customerId) {
+        const settings   = await Settings.findOne({ cabang: doc.cabang }).session(session);
         const pointPer   = settings?.pointSettings?.pointPerRupiah || 50;
         const earnPoints = req.fitur.poin ? Math.floor(doc.totalCost / pointPer) : 0;
         if (earnPoints > 0) {
           await Customer.findByIdAndUpdate(doc.customerId, {
             $inc: { points: earnPoints, totalPoints: earnPoints }
-          });
+          }, { session });
         }
         // Dicatat supaya yang ditarik kembali nanti sama dengan yang diberikan
-        await ServiceTransaction.updateOne({ _id: doc._id }, { $set: { poinMember: earnPoints } });
-      } catch(e) { console.error('Gagal beri poin service:', e.message); }
-    }
+        await ServiceTransaction.updateOne({ _id: doc._id }, { $set: { poinMember: earnPoints } }, { session });
+      }
 
-    // Auto-create ServiceFinance pemasukan saat status jadi 'diambil' (baru transisi)
-    if (status === 'diambil' && wasNotDiambil && doc.totalCost > 0) {
-      try {
+      await selaraskanServis(doc, { gabung: req.fitur.servisGabung, baru: belumDibayar, bayar, user: req.user }, session);
+
+      // Auto-create ServiceFinance pemasukan saat status jadi 'diambil' (baru transisi)
+      if (status === 'diambil' && wasNotDiambil && doc.totalCost > 0 && !req.fitur.servisGabung) {
         const existing = await ServiceFinance.findOne({
           serviceTransactionRef: doc._id,
           type: 'pemasukan',
           isAuto: true,
-        });
+        }).session(session);
         if (!existing) {
-          await ServiceFinance.create({
+          await ServiceFinance.create([{
             type: 'pemasukan',
             amount: doc.totalCost,
             description: `${doc.invoiceNumber} - ${doc.customerName || 'Pelanggan'}`,
@@ -213,37 +232,36 @@ exports.update = async (req, res) => {
             cabang: doc.cabang,
             isAuto: true,
             serviceTransactionRef: doc._id,
-          });
+          }], { session });
         }
-      } catch(e) { console.error('Gagal buat pemasukan servis otomatis:', e.message); }
-    }
+      }
 
-    // Hapus pemasukan auto saat status mundur dari 'diambil' ke status lain
-    if (!wasNotDiambil && status !== undefined && status !== 'diambil') {
-      try {
-        await ServiceFinance.deleteMany({
-          serviceTransactionRef: doc._id,
-          isAuto: true,
-        });
-      } catch(e) { console.error('Gagal hapus pemasukan servis otomatis:', e.message); }
+      // Hapus pemasukan auto saat status mundur dari 'diambil' ke status lain
+      if (!wasNotDiambil && status !== undefined && status !== 'diambil') {
+        await ServiceFinance.deleteMany({ serviceTransactionRef: doc._id, isAuto: true }).session(session);
 
-      // Tarik kembali poin member yang diberikan saat 'diambil'
-      if (prevCustomerId) {
-        try {
-          const settings   = await Settings.findOne({ cabang: doc.cabang });
+        // Tarik kembali poin member yang diberikan saat 'diambil'
+        if (prevCustomerId) {
+          const settings   = await Settings.findOne({ cabang: doc.cabang }).session(session);
           const pointPer   = settings?.pointSettings?.pointPerRupiah || 50;
           const earnPoints = doc.poinMember ?? Math.floor(prevTotalCost / pointPer);
           if (earnPoints > 0) {
             await Customer.findByIdAndUpdate(prevCustomerId, {
               $inc: { points: -earnPoints, totalPoints: -earnPoints }
-            });
+            }, { session });
           }
-        } catch(e) { console.error('Gagal tarik poin service:', e.message); }
+        }
       }
-    }
+    });
 
+    if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
+    req.app.get('io')?.emit('saldoUpdated');
     res.json({ success: true, data: doc });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  } finally {
+    session.endSession();
+  }
 };
 
 // DELETE /api/service/:id — void (admin only)
@@ -300,8 +318,12 @@ exports.voidService = async (req, res) => {
         await SparePartLog.create(logEntries, { session });
       }
 
+      // Pemasukan otomatis dari servis ini ikut ditarik, sama seperti saat statusnya mundur.
+      await ServiceFinance.deleteMany({ serviceTransactionRef: doc._id, isAuto: true }).session(session);
+
       doc.isVoid = true;
       await doc.save({ session });
+      await selaraskanServis(doc, { user: req.user }, session);
     });
 
     if (notFound) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
@@ -340,34 +362,51 @@ exports.getFinance = async (req, res) => {
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 
-// POST /api/service/finance
-exports.createFinance = async (req, res) => {
+// Menjalankan perubahan catatan dan uangnya bersama, lalu mengirim jawabannya.
+const simpanKeuangan = async (req, res, kerja, jawab) => {
   try {
-    const cabangId = req.user.role === 'superadmin' ? (req.body.cabang || null) : (req.user.cabang?._id || req.user.cabang || null);
-    const doc = new ServiceFinance({ ...req.body, createdBy: req.user._id, cabang: cabangId });
-    await doc.save();
-    res.status(201).json({ success: true, data: doc });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+    const doc = await dalamTransaksi(kerja);
+    if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
+    if (doc.digabung) req.app.get('io')?.emit('saldoUpdated');
+    return jawab(doc);
+  } catch (err) { return res.status(err.status || 500).json({ success: false, message: err.message }); }
+};
+// Kolom yang diisi server, dan cabang: catatan tidak boleh dipindah ke cabang lain.
+const isiCatatan = ({ cabang, digabung, isAuto, serviceTransactionRef, ...isi }) => isi;
+
+// POST /api/service/finance
+exports.createFinance = (req, res) => {
+  const cabangId = req.user.role === 'superadmin' ? (req.body.cabang || null) : (req.user.cabang?._id || req.user.cabang || null);
+  const digabung = !!req.fitur.servisGabung && !!cabangId;
+  return simpanKeuangan(req, res, async (session) => {
+    const doc = new ServiceFinance({ ...isiCatatan(req.body), createdBy: req.user._id, cabang: cabangId, digabung });
+    await doc.save({ session });
+    if (digabung) await catatKeuangan(doc, req.user, session);
+    return doc;
+  }, (doc) => res.status(201).json({ success: true, data: doc }));
 };
 
 // PUT /api/service/finance/:id
-exports.updateFinance = async (req, res) => {
-  try {
-    const { cabang, ...isi } = req.body; // catatan tidak boleh dipindah ke cabang lain
-    const doc = await ServiceFinance.findOneAndUpdate({ _id: req.params.id, ...(req.cabangFilter || {}) }, isi, { new: true });
-    if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
-    res.json({ success: true, data: doc });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
-};
+exports.updateFinance = (req, res) => simpanKeuangan(req, res, async (session) => {
+  const doc = await ServiceFinance.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).session(session);
+  if (!doc) return null;
+  if (doc.digabung && doc.isAuto) throw Object.assign(new Error(PESAN_OTOMATIS), { status: 400 });
+  const lama = { type: doc.type, amount: doc.amount };
+  doc.set(isiCatatan(req.body));
+  await doc.save({ session });
+  if (doc.digabung) await ubahKeuangan(lama, doc, req.user, session);
+  return doc;
+}, (doc) => res.json({ success: true, data: doc }));
 
 // DELETE /api/service/finance/:id
-exports.deleteFinance = async (req, res) => {
-  try {
-    const doc = await ServiceFinance.findOneAndDelete({ _id: req.params.id, ...(req.cabangFilter || {}) });
-    if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
-    res.json({ success: true, message: 'Dihapus' });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
-};
+exports.deleteFinance = (req, res) => simpanKeuangan(req, res, async (session) => {
+  const doc = await ServiceFinance.findOne({ _id: req.params.id, ...(req.cabangFilter || {}) }).session(session);
+  if (!doc) return null;
+  if (doc.digabung && doc.isAuto) throw Object.assign(new Error(PESAN_OTOMATIS), { status: 400 });
+  await doc.deleteOne({ session });
+  if (doc.digabung) await hapusKeuangan(doc, req.user, session);
+  return doc;
+}, () => res.json({ success: true, message: 'Dihapus' }));
 
 // GET /api/service/summary — ringkasan keuangan servis
 exports.getSummary = async (req, res) => {
@@ -392,11 +431,11 @@ exports.getSummary = async (req, res) => {
       ServiceTransaction.find(txQuery),
       ServiceFinance.aggregate([
         { $match: { ...finQuery, type: 'pengeluaran' } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
+        { $group: { _id: null, total: { $sum: '$amount' }, digabung: { $sum: { $cond: ['$digabung', '$amount', 0] } } } }
       ]),
       ServiceFinance.aggregate([
         { $match: { ...finQuery, type: 'pemasukan' } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
+        { $group: { _id: null, total: { $sum: '$amount' }, digabung: { $sum: { $cond: ['$digabung', '$amount', 0] } } } }
       ]),
       ServiceTransaction.aggregate([
         { $match: { isVoid: { $ne: true }, isArchived: { $ne: true }, ...cabangQ, $or: [{ receivedAt: dateQ }, { completedAt: dateQ }, { status: { $nin: ['diambil','batal'] }, receivedAt: { $lt: dateQ.$gte } }] } },
@@ -409,7 +448,10 @@ exports.getSummary = async (req, res) => {
     const totalExpense = expenses[0]?.total || 0;
     const totalIncome  = incomes[0]?.total  || 0;
     // Kas Tunai = semua pemasukan ServiceFinance (auto + manual) - pengeluaran
-    const kasTunai     = totalIncome - totalExpense;
+    // Yang digabung ke retail sudah ada di Kas Tunai cabang, jadi tidak dihitung lagi di sini.
+    const masukRetail  = incomes[0]?.digabung  || 0;
+    const keluarRetail = expenses[0]?.digabung || 0;
+    const kasTunai     = (totalIncome - masukRetail) - (totalExpense - keluarRetail);
     // Laba Bersih = omset - pengeluaran (pemasukan tidak ikut laba)
     const labaBersih   = omset - totalExpense;
 
@@ -421,6 +463,7 @@ exports.getSummary = async (req, res) => {
       data: {
         omset: kasTunai,       // Kas Tunai = pemasukan ServiceFinance - pengeluaran
         omsetMurni: omset,     // Omset murni dari transaksi saja
+        digabung: masukRetail - keluarRetail, // yang masuk Kas Tunai retail
         labaKotor, totalExpense, totalIncome, labaBersih,
         jumlahTx: txs.length,
         statusCount: {

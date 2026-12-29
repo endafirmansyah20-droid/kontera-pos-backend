@@ -88,6 +88,7 @@ app.use('/api/member',   require('./routes/member'));
 app.use('/api/investor', require('./routes/investor'));
 app.use('/api/absensi',  require('./routes/absensi'));
 app.use('/api/gaji', require('./routes/gaji'));
+app.use('/api/jadwal', require('./routes/jadwal'));
 app.use('/api/kritik-saran', require('./routes/kritikSaran'));
 app.use('/api/pengumuman', require('./routes/pengumuman'));
 app.use('/api/superadmin', require('./routes/superadmin'));
@@ -114,6 +115,7 @@ mongoose.connect(process.env.MONGODB_URI)
     require('./utils/modalHarian').mulaiPenjadwalModalHarian();
     require('./utils/notifStok').mulaiPenjadwalNotifStok();
     require('./utils/kartuSim').mulaiPengingatKartuSim();
+    require('./utils/jadwal').mulaiPengingatAbsen();
     require('./utils/qrisLangganan').mulaiPenyapuQris();
     require('./utils/backupOtomatis').mulaiPenjadwalBackup();
     require('./utils/kapasitasDb').mulaiPemantauKapasitas();

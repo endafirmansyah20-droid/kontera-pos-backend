@@ -77,8 +77,8 @@ exports.isi = jalan(async (req, res) => {
   const [asal, tujuan, akunDari, akunKe] = await Promise.all([
     Product.find({ cabang: dari._id, type: 'fisik', isActive: true }).sort('name').lean(),
     Product.find({ cabang: ke._id }).select('code name type stock isActive').lean(),
-    Saldo.find({ cabang: dari._id, isActive: true, akunId: { $ne: 'brankas' } }).select('akunId namaAkun group saldo').sort('namaAkun').lean(),
-    Saldo.find({ cabang: ke._id, isActive: true, akunId: { $ne: 'brankas' } }).select('akunId namaAkun group saldo').sort('namaAkun').lean(),
+    Saldo.find({ cabang: dari._id, isActive: true, akunId: { $ne: 'brankas' } }).select('akunId namaAkun group saldo iconFile').sort('namaAkun').lean(),
+    Saldo.find({ cabang: ke._id, isActive: true, akunId: { $ne: 'brankas' } }).select('akunId namaAkun group saldo iconFile').sort('namaAkun').lean(),
   ]);
   const cocok = buatPencocok(tujuan);
   res.json({ success: true, data: {

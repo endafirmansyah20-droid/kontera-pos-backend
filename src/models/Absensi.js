@@ -42,6 +42,9 @@ const absensiSchema = new mongoose.Schema({
     wajah:   { type: String, enum: ['terlihat', 'belum'] }, // 'belum' = foto tidak lewat pemeriksa wajah
   },
 
+  // Jam shift yang berlaku saat check-in, dipakai menilai telat. Kosong = tidak ada jadwal hari itu.
+  shift: { type: new mongoose.Schema({ nama: String, mulai: String, selesai: String }, { _id: false }), default: undefined },
+
   // Hanya relevan untuk status !== 'hadir'
   keterangan:     { type: String, default: '' },
   lampiranUrl:    { type: String, default: '' }, // opsional: surat sakit dll

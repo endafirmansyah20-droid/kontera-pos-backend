@@ -26,6 +26,8 @@ const rupiahSah = (v) => Number.isInteger(v) && v >= 0 && v <= MAKS_RP;
 const bulanSah = (b) => typeof b === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(b);
 const bulanIni = () => new Date(Date.now() + 7 * 36e5).toISOString().slice(0, 7);
 const labelBulan = (b) => `${NAMA_BULAN[Number(b.slice(5)) - 1]} ${b.slice(0, 4)}`;
+// Jabatan yang berlaku di suatu bulan: ganti jabatan di tengah bulan baru dihitung bulan berikutnya.
+const rolePada = (u, bulan) => (u.riwayatRole || []).find(r => new Date(+r.pada + 7 * 36e5).toISOString().slice(0, 7) >= bulan)?.dari || u.role;
 const samarkan = (r) => (r ? (r.length > 4 ? `****${r.slice(-4)}` : r) : '');
 const nomorSlip = (s) => (s.urut ? `SG-${s.bulan}-${String(s.urut).padStart(3, '0')}` : '');
 
@@ -90,7 +92,7 @@ async function susun(owner, bulan, cabangId) {
   ]);
   const aturan = aturanAda || new AturanGaji({ owner: owner._id }).toObject();
   const idCabang = cabangs.map(c => c._id);
-  const semua = await User.find({ cabang: { $in: idCabang }, role: { $in: STAF }, createdAt: { $lt: akhir } }).select('name role cabang isActive').sort('name').lean();
+  const semua = await User.find({ cabang: { $in: idCabang }, role: { $in: STAF }, createdAt: { $lt: akhir } }).select('name role cabang isActive riwayatRole').sort('name').lean();
   const idUser = semua.map(u => u._id);
   const { mulai: awalTahun } = rentangBulan(`${bulan.slice(0, 4)}-01`);
 
@@ -129,7 +131,7 @@ async function susun(owner, bulan, cabangId) {
   const tampil = semua.filter(u => u.isActive || rekap.get(String(u._id)).hadir > 0 || slipUser.has(String(u._id)));
   const dataUser = new Map(data.map(d => [String(d.user), d]));
   const sudahMulai = (u) => !((dataUser.get(String(u._id))?.mulaiKerja || '').slice(0, 7) > bulan);
-  const ikutMinus = (u) => (u.role === 'karyawan' || aturan.minus.termasukAdmin) && sudahMulai(u);
+  const ikutMinus = (u) => (rolePada(u, bulan) === 'karyawan' || aturan.minus.termasukAdmin) && sudahMulai(u);
   const orang = {};
   tampil.filter(ikutMinus).forEach(u => { orang[u.cabang] = (orang[u.cabang] || 0) + 1; });
 
@@ -142,7 +144,7 @@ async function susun(owner, bulan, cabangId) {
     // Kop memakai nama toko dari Pengaturan; kalau belum pernah diisi, nama cabang.
     const toko = setelan.find(s => String(s.cabang) === String(u.cabang)) || {};
     const namaToko = toko.storeName && toko.storeName !== Settings.schema.path('storeName').defaultValue ? toko.storeName : cabang.nama;
-    const jabatan = d.jabatan || (u.role === 'admin' ? 'Admin' : 'Karyawan');
+    const jabatan = d.jabatan || (rolePada(u, bulan) === 'admin' ? 'Admin' : 'Karyawan');
     const terkirim = slip?.status === 'terkirim';
     const tanpaAbsen = absenPernahMati(saklar?.riwayatAbsen, u.cabang, mulai, akhir);
     const isi = terkirim ? slip.isi : {

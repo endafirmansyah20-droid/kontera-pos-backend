@@ -10,6 +10,7 @@ const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
 const { deductStockFIFO } = require('../utils/stokFifo');
 const { ulangiJikaInvoiceBentrok } = require('../utils/nomorKembar');
 const { susunCampuran, catatCampuran } = require('../utils/bayarCampuran');
+const { PESAN_DARI_SERVIS } = require('../utils/servisRetail');
 const { batalkanPiutang, sesuaikanPiutang, cariPiutang } = require('../utils/piutangTransaksi');
 const { Customer, Finance, StockLog } = require('../models/index');
 
@@ -274,8 +275,7 @@ exports.getVoidedTransactions = async (req, res) => {
       Transaction.find(query)
         .sort('-voidAt')
         .skip(skip)
-        .limit(Number(limit))
-        .select('invoiceNumber transactionDate voidAt voidReason voidByName cashierName customerName total paymentMethod isGrosir items'),
+        .limit(Number(limit)), // utuh: rinciannya juga memakai isVoid, diskon, kembalian, dan akun tujuan
       Transaction.countDocuments(query)
     ]);
 
@@ -377,6 +377,9 @@ exports.voidTransaction = async (req, res) => {
       return res.status(500).json({ success: false, message: err.message });
     }
   }
+
+  const dariServis = await Transaction.exists({ _id: req.params.id, servisRef: { $ne: null }, ...(req.cabangFilter || {}) }).catch(() => null);
+  if (dariServis) return res.status(400).json({ success: false, message: PESAN_DARI_SERVIS });
 
   const session = await mongoose.startSession();
   let transaction;
@@ -670,6 +673,7 @@ exports.editItemTransaksi = async (req, res) => {
     const transaction = await Transaction.findOne({ _id: transactionId, ...(req.cabangFilter || {}) });
     if (!transaction) return res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan' });
     if (transaction.isVoid) return res.status(400).json({ success: false, message: 'Transaksi ini sudah dibatalkan, tidak bisa diedit' });
+    if (transaction.servisRef) return res.status(400).json({ success: false, message: PESAN_DARI_SERVIS });
 
     const alasan = cekIzinUbah(req, 'edit', transaction.transactionDate);
     if (alasan) return tolak(res, alasan);

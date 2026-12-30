@@ -9,7 +9,7 @@ const SlipGaji   = require('../models/SlipGaji');
 const User       = require('../models/User');
 const { Settings } = require('../models/index');
 const { kirimKeHP } = require('../utils/pengumuman');
-const { hitungSlip, rentangBulan, BISA_DIKOREKSI } = require('../utils/gaji');
+const { hitungSlip, rentangBulan, kodeBuatan, BISA_DIKOREKSI } = require('../utils/gaji');
 const { absenPernahMati } = require('../utils/fitur');
 const PengaturanFitur = require('../models/PengaturanFitur');
 
@@ -32,10 +32,43 @@ const samarkan = (r) => (r ? (r.length > 4 ? `****${r.slice(-4)}` : r) : '');
 const nomorSlip = (s) => (s.urut ? `SG-${s.bulan}-${String(s.urut).padStart(3, '0')}` : '');
 
 // ── Aturan ──────────────────────────────────────────────────────
+// Semua karyawan dan admin di cabang owner, untuk dipilih di pendapatan/potongan buatan sendiri.
+async function karyawanOwner(ownerId) {
+  const cabangs = await Cabang.find({ owner: ownerId }).select('nama').lean();
+  const users = await User.find({ cabang: { $in: cabangs.map(c => c._id) }, role: { $in: STAF } }).select('name cabang isActive').sort('name').lean();
+  return users.map(u => ({ _id: u._id, name: u.name, aktif: u.isActive !== false, cabangNama: cabangs.find(c => String(c._id) === String(u.cabang)).nama }));
+}
+
+const JENIS_BARIS = ['pendapatan', 'potongan'];
+const namaBaris = (v) => teks(v, 200).replace(/\s+/g, ' ');
+
 exports.aturan = aman(async (req, res) => {
-  const ada = await AturanGaji.findOne({ owner: req.user._id }).lean();
-  res.json({ success: true, data: ada || new AturanGaji({ owner: req.user._id }).toObject(), sudahDiatur: !!ada });
+  const [ada, karyawan] = await Promise.all([AturanGaji.findOne({ owner: req.user._id }).lean(), karyawanOwner(req.user._id)]);
+  res.json({ success: true, data: ada || new AturanGaji({ owner: req.user._id }).toObject(), sudahDiatur: !!ada, karyawan });
 });
+
+// Mengembalikan { salah } atau { daftar } yang siap disimpan.
+async function periksaBuatan(ownerId, masuk) {
+  if (!Array.isArray(masuk) || masuk.length > 30) return { salah: 'Pendapatan dan potongan buatan sendiri paling banyak 30' };
+  const lama = new Set(((await AturanGaji.findOne({ owner: ownerId }).select('buatan._id').lean())?.buatan || []).map(b => String(b._id)));
+  const milik = new Set((await karyawanOwner(ownerId)).map(k => String(k._id)));
+  const daftar = [], nama = new Set();
+  for (const b of masuk) {
+    const n = namaBaris(b?.nama);
+    if (!JENIS_BARIS.includes(b?.jenis)) return { salah: 'Jenis pendapatan atau potongan tidak valid' };
+    if (!n || n.length > 40) return { salah: `Tulis nama ${b.jenis} buatan sendiri, paling panjang 40 huruf` };
+    if (!rupiahSah(b.nilai) || !b.nilai) return { salah: `Isi besar ${n}` };
+    const kunci = `${b.jenis}:${n.toLowerCase()}`;
+    if (nama.has(kunci)) return { salah: `Ada dua ${b.jenis} bernama ${n}` };
+    nama.add(kunci);
+    const semua = b.semua !== false;
+    const orang = semua ? [] : [...new Set((Array.isArray(b.orang) ? b.orang : []).map(String))].filter(id => milik.has(id));
+    if (!semua && !orang.length) return { salah: `Pilih siapa yang mendapat ${n}` };
+    const id = String(b._id || '');
+    daftar.push({ _id: lama.delete(id) ? id : new mongoose.Types.ObjectId(), jenis: b.jenis, nama: n, nilai: b.nilai, semua, orang });
+  }
+  return { daftar };
+}
 
 exports.simpanAturan = aman(async (req, res) => {
   const b = req.body || {};
@@ -58,6 +91,11 @@ exports.simpanAturan = aman(async (req, res) => {
   const jatah = b.cuti?.jatah ?? 0;
   if (!angka(jatah, 0, 365)) return tolak(res, 'Jatah cuti tidak valid');
   isi.cuti = { aktif: !!b.cuti?.aktif, jatah };
+  if (b.buatan !== undefined) { // aplikasi lama tidak mengirimnya, jadi yang tersimpan dibiarkan
+    const { salah, daftar } = await periksaBuatan(req.user._id, b.buatan);
+    if (salah) return tolak(res, salah);
+    isi.buatan = daftar;
+  }
   const data = await AturanGaji.findOneAndUpdate({ owner: req.user._id }, { $set: isi }, { new: true, upsert: true, setDefaultsOnInsert: true }).lean();
   res.json({ success: true, data });
 });
@@ -153,6 +191,7 @@ async function susun(owner, bulan, cabangId) {
       toko: namaToko, cabang: namaToko === cabang.nama ? '' : cabang.nama,
       alamat: toko.storeAddress || cabang.alamat || '', telepon: toko.storePhone || cabang.telepon || '', penyetuju: owner.name,
       ...hitungSlip({ aturan, data: d, rekap: r, bulan, selesai, tanpaAbsen, koreksi: slip?.koreksi || {},
+        buatan: (aturan.buatan || []).filter(b => b.semua || b.orang.some(o => String(o) === id)),
         minus: { total: minusCabang[u.cabang] || 0, orang: orang[u.cabang] || 0, ikut: ikutMinus(u) } }),
     };
     return {
@@ -182,7 +221,9 @@ exports.koreksi = aman(async (req, res) => {
 
   const masuk = req.body.koreksi || {};
   const bersih = {};
-  for (const k of BISA_DIKOREKSI) {
+  const buatan = (await AturanGaji.findOne({ owner: req.user._id }).select('buatan').lean())?.buatan || [];
+  const bisa = [...BISA_DIKOREKSI, ...buatan.map(kodeBuatan)];
+  for (const k of bisa) {
     if (masuk[k] == null) continue; // kosong = kembali ke hitungan otomatis
     if (!rupiahSah(masuk[k])) return tolak(res, 'Ada angka yang tidak valid');
     bersih[k] = masuk[k];
@@ -196,13 +237,26 @@ exports.koreksi = aman(async (req, res) => {
     if (!Number.isInteger(v) || v < 0 || v > maks) return tolak(res, 'Hari tidak masuk atau lembur tidak valid');
     if (v) bersih[k] = v;
   }
+  if (masuk.tambahan !== undefined) {
+    if (!Array.isArray(masuk.tambahan) || masuk.tambahan.length > 20) return tolak(res, 'Tambahan khusus bulan ini paling banyak 20');
+    const tambahan = masuk.tambahan.map(t => ({ jenis: t?.jenis, nama: namaBaris(t?.nama), nilai: t?.nilai }));
+    for (const t of tambahan) {
+      if (!JENIS_BARIS.includes(t.jenis)) return tolak(res, 'Jenis pendapatan atau potongan tidak valid');
+      if (!t.nama || t.nama.length > 40) return tolak(res, `Tulis keterangan ${t.jenis} tambahan, paling panjang 40 huruf`);
+      if (!rupiahSah(t.nilai) || !t.nilai) return tolak(res, `Isi besar ${t.nama}`);
+    }
+    if (tambahan.length) bersih.tambahan = tambahan;
+  }
   if (bersih.potonganLain && !bersih.potonganLainKet) return tolak(res, 'Tulis keterangan potongan lain, misalnya kasbon');
 
   const lama = await SlipGaji.findOne({ user: user._id, bulan }).lean();
   if (lama?.status === 'terkirim') return tolak(res, 'Slip sudah dikirim. Buka lagi dulu untuk mengubahnya.', 409);
   const tulis = (v) => (v == null ? 'otomatis' : v);
-  const berubah = [...BISA_DIKOREKSI, 'bonus', 'potonganLain', 'hariTidakMasuk', 'menitLembur'].filter(k => (lama?.koreksi?.[k] ?? null) !== (bersih[k] ?? null));
-  const rincian = berubah.map(k => `${k}: ${tulis(lama?.koreksi?.[k])} -> ${tulis(bersih[k])}`).join(', ');
+  const berubah = [...bisa, 'bonus', 'potonganLain', 'hariTidakMasuk', 'menitLembur'].filter(k => (lama?.koreksi?.[k] ?? null) !== (bersih[k] ?? null));
+  const sebut = (t = []) => t.map(x => `${x.jenis} ${x.nama} ${x.nilai}`).join(' + ') || 'kosong';
+  const [tLama, tBaru] = [sebut(lama?.koreksi?.tambahan), sebut(bersih.tambahan)];
+  const namaKode = new Map(buatan.map(x => [kodeBuatan(x), x.nama]));
+  const rincian = [...berubah.map(k => `${namaKode.get(k) || k}: ${tulis(lama?.koreksi?.[k])} -> ${tulis(bersih[k])}`), ...(tLama !== tBaru ? [`tambahan: ${tLama} -> ${tBaru}`] : [])].join(', ');
   // status ikut di saringan: slip yang baru saja dikirim dari perangkat lain tidak tertimpa (index unik menolak)
   try {
     await SlipGaji.updateOne({ user: user._id, bulan, status: 'draf' }, {

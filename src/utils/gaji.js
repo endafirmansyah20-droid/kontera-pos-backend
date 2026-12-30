@@ -5,6 +5,9 @@ const bulat = Math.round;
 // Bagian yang angkanya boleh diganti Owner di satu slip.
 const BISA_DIKOREKSI = ['gajiPokok', 'uangHarian', 'lembur', 'premiHadir', 'tunjangan', 'tidakMasuk', 'minus'];
 
+// Kode baris buatan Owner (Aturan Gaji) di slip dan di koreksi.
+const kodeBuatan = (b) => `buatan_${b._id}`;
+
 const pecah = (bulan) => bulan.split('-').map(Number);
 const jumlahHari = (bulan) => { const [y, m] = pecah(bulan); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
 
@@ -31,11 +34,13 @@ const bagiMinus = (total, orang) => (orang > 0 ? Math.floor(total / orang / 100)
 /**
  * rekap: { hadir, izin, sakit, cuti, menitLembur, cutiSebelumnya }
  * minus: { total, orang, ikut }
+ * buatan: pendapatan/potongan buatan Owner yang berlaku untuk orang ini
+ * koreksi.tambahan: [{ jenis, nama, nilai }], hanya untuk slip bulan ini
  * tanpaAbsen: absen dimatikan di bulan itu; dianggap masuk penuh kecuali yang diketik Owner
  *   di koreksi.hariTidakMasuk dan koreksi.menitLembur.
  * selesai: bulan sudah berakhir. Selama belum, hari yang belum dijalani tidak dianggap tidak masuk.
  */
-function hitungSlip({ aturan, data, rekap, minus, koreksi = {}, bulan, selesai, tanpaAbsen = false }) {
+function hitungSlip({ aturan, data, rekap, minus, koreksi = {}, buatan = [], bulan, selesai, tanpaAbsen = false }) {
   const hariBulan = jumlahHari(bulan);
   const hariWajibPenuh = Math.max(1, hariBulan - aturan.liburSebulan);
 
@@ -70,16 +75,21 @@ function hitungSlip({ aturan, data, rekap, minus, koreksi = {}, bulan, selesai, 
     tidakMasuk: { nama: 'Tidak masuk', aktif: true, nilai: Math.min(pokok, bulat(tidakMasuk * perHari)), ket: tidakMasuk ? `${tidakMasuk} hari x ${rp(perHari)}` : '' },
     minus:      { nama: 'Minus tutup buku', aktif: aturan.minus.aktif && minus.ikut, nilai: bagian, ket: minus.total ? `${rp(minus.total)} dibagi ${minus.orang} orang` : '' },
   };
+  // Yang belum mulai bekerja di bulan ini belum mendapat apa pun.
+  for (const b of buatan) auto[kodeBuatan(b)] = { nama: b.nama, aktif: true, nilai: hariAktif > 0 ? b.nilai : 0, ket: '', buatan: true };
+  const kodeJenis = (jenis) => buatan.filter(b => b.jenis === jenis).map(kodeBuatan);
 
   const baris = (kode) => {
     const a = auto[kode];
     const diubah = koreksi[kode] != null && koreksi[kode] !== a.nilai;
-    return { kode, nama: a.nama, ket: diubah ? '' : a.ket, nilai: diubah ? koreksi[kode] : a.nilai, otomatis: a.nilai, ketOtomatis: a.ket, diubah, aktif: a.aktif || diubah };
+    return { kode, nama: a.nama, ket: diubah ? '' : a.ket, nilai: diubah ? koreksi[kode] : a.nilai, otomatis: a.nilai, ketOtomatis: a.ket, diubah, aktif: a.aktif || diubah, ...(a.buatan && { buatan: true }) };
   };
   const manual = (kode, nama) => ({ kode, nama, ket: koreksi[`${kode}Ket`] || '', nilai: koreksi[kode] || 0, otomatis: 0, diubah: false, aktif: true, manual: true });
+  const tambahan = (jenis) => (koreksi.tambahan || []).filter(b => b.jenis === jenis)
+    .map((b, i) => ({ kode: `tambahan_${jenis}_${i}`, nama: b.nama, ket: '', nilai: b.nilai, otomatis: b.nilai, diubah: false, aktif: true, tambahan: true }));
 
-  const pendapatan = [...['gajiPokok', 'uangHarian', 'lembur', 'premiHadir', 'tunjangan'].map(baris), manual('bonus', 'Bonus')].filter(b => b.aktif);
-  const potongan = [...['tidakMasuk', 'minus'].map(baris), manual('potonganLain', 'Potongan lain')].filter(b => b.aktif);
+  const pendapatan = [...['gajiPokok', 'uangHarian', 'lembur', 'premiHadir', 'tunjangan', ...kodeJenis('pendapatan')].map(baris), manual('bonus', 'Bonus'), ...tambahan('pendapatan')].filter(b => b.aktif);
+  const potongan = [...['tidakMasuk', 'minus', ...kodeJenis('potongan')].map(baris), manual('potonganLain', 'Potongan lain'), ...tambahan('potongan')].filter(b => b.aktif);
   const jumlah = (a) => a.reduce((s, b) => s + b.nilai, 0);
   const totalPendapatan = jumlah(pendapatan);
   const totalPotongan = jumlah(potongan);
@@ -93,4 +103,4 @@ function hitungSlip({ aturan, data, rekap, minus, koreksi = {}, bulan, selesai, 
   };
 }
 
-module.exports = { hitungSlip, bagiMinus, rentangBulan, jumlahHari, BISA_DIKOREKSI };
+module.exports = { hitungSlip, bagiMinus, rentangBulan, jumlahHari, kodeBuatan, BISA_DIKOREKSI };

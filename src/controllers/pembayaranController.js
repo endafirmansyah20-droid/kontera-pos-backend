@@ -6,12 +6,12 @@ const { ambilQris, periksa, perluDitanya } = require('../utils/qrisLangganan');
 const tolak = (res, message, kode = 400) => res.status(kode).json({ success: false, message });
 const untukOwner = (q) => ({
   orderId: q.orderId, status: q.status, jumlah: q.jumlah, bulan: q.bulan, rincian: q.rincian,
-  gambar: q.status === 'menunggu' ? q.gambar : '', kedaluwarsa: q.kedaluwarsa, sisaDetik: Math.max(0, Math.round((q.kedaluwarsa - Date.now()) / 1000)) || 0,
+  halaman: q.status === 'menunggu' ? q.halaman : '', kedaluwarsa: q.kedaluwarsa, sisaDetik: Math.max(0, Math.round((q.kedaluwarsa - Date.now()) / 1000)) || 0,
   dibayarPada: q.dibayarPada || null, berlakuSampai: q.berlakuSampai || null,
 });
 
 exports.buat = async (req, res) => {
-  if (!ipaymu.siap()) return tolak(res, 'QRIS belum tersedia. Silakan bayar lewat transfer bank.', 404);
+  if (!ipaymu.siapUntuk(req.user)) return tolak(res, 'QRIS belum tersedia. Silakan bayar lewat transfer bank.', 404);
   const { bulan } = req.body || {};
   if (bulan !== undefined && bulan !== 0 && !PILIHAN_BULAN.includes(bulan)) return tolak(res, 'Pilihan lama bayar tidak tersedia');
   try {
@@ -20,7 +20,7 @@ exports.buat = async (req, res) => {
     res.json({ success: true, data: untukOwner(q) });
   } catch (err) {
     console.error('[qris] gagal dibuat:', err.message);
-    tolak(res, 'Kode QRIS sedang tidak bisa dibuat. Coba lagi sebentar, atau bayar lewat transfer bank.', 503);
+    tolak(res, 'Halaman bayar QRIS sedang tidak bisa dibuat. Coba lagi sebentar, atau bayar lewat transfer bank.', 503);
   }
 };
 
@@ -41,9 +41,9 @@ exports.kabarIpaymu = async (req, res) => {
   const { reference_id: orderId, trx_id: trxId, status_code: kode } = req.body || {};
   try {
     const q = typeof orderId === 'string' && await PembayaranQris.findOne({ orderId }).lean();
-    if (q && q.trxId && q.trxId === String(trxId)) {
-      const k = await periksa(q);
-      if (Number(kode) === 1 && !k.tuntas) return tolak(res, 'Belum lunas di iPaymu, coba kirim lagi', 500);
+    if (q && /^\d{1,20}$/.test(String(trxId))) {
+      const k = await periksa(q, String(trxId));
+      if (Number(kode) === 1 && !k.dibayarPada) return tolak(res, 'Belum lunas di iPaymu, coba kirim lagi', 500);
     }
     res.json({ success: true });
   } catch (err) {

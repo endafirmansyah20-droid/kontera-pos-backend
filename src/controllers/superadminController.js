@@ -10,6 +10,8 @@ const backup = require('../utils/backupOtomatis');
 const { PILIHAN_BULAN, hitungTagihan, untukLayar } = require('../utils/tagihan');
 const { perpanjang } = require('../utils/bayarLangganan');
 const PembayaranQris = require('../models/PembayaranQris');
+const BuktiTransfer = require('../models/BuktiTransfer');
+const { kabariHasil } = require('../utils/buktiTransfer');
 const { periksaPromo } = require('../utils/promo');
 const { ukur } = require('../utils/kapasitasDb');
 const { catatAktivitas } = require('../utils/aktivitas');
@@ -102,14 +104,15 @@ exports.pelanggan = aman(async (req, res) => {
 });
 
 exports.langganan = aman(async (req, res) => {
-  const [{ pelanggan }, harga, pembayaran, qrisPeriksa] = await Promise.all([
+  const [{ pelanggan }, harga, pembayaran, qrisPeriksa, transfer] = await Promise.all([
     kumpulkan(), PengaturanPlatform.ambil(),
     PembayaranLangganan.find().sort({ createdAt: -1 }).limit(1000).select('-oleh').lean(),
     PembayaranQris.find({ status: 'periksa' }).sort({ dibayarPada: -1 }).select('owner namaOwner orderId jumlah alasan dibayarPada').lean(),
+    BuktiTransfer.find({ status: 'menunggu' }).sort({ createdAt: 1 }).select('owner namaOwner namaToko bank pengirim bulan jumlah jumlahCabang createdAt').lean(),
   ]);
   // Owner bisa transfer untuk 1-3 bulan, jadi konfirmasinya selalu punya pilihan itu.
   const durasi = [...new Set([...PILIHAN_BULAN, ...harga.durasi])].sort((a, b) => a - b);
-  res.json({ success: true, data: { langganan: baris(pelanggan), hargaPerBulan: harga.hargaPerBulan, durasi, pembayaran, qrisPeriksa } });
+  res.json({ success: true, data: { langganan: baris(pelanggan), hargaPerBulan: harga.hargaPerBulan, durasi, pembayaran, qrisPeriksa, transfer } });
 });
 
 exports.dashboard = aman(async (req, res) => {
@@ -181,9 +184,13 @@ exports.konfirmasi = aman(async (req, res) => {
 
       const jumlah = req.body.jumlah === undefined ? t.kurang + t.perBulan * bulan : Number(req.body.jumlah);
       hasil = await perpanjang({ t, bulan, jumlah, owner: target.owner, langganan: target._id, oleh: req.user._id, sesi, kini });
+      // Bukti transfer yang masih menunggu ikut selesai, supaya tidak diterima sekali lagi.
+      if (target.owner) hasil.bukti = await BuktiTransfer.findOneAndUpdate({ owner: target.owner._id, status: 'menunggu' },
+        { $set: { status: 'diterima', jumlah: jumlah || 1, bulan, diputusPada: new Date(), berlakuSampai: hasil.sampai } }, { new: true, session: sesi }).lean();
     });
   } finally { await sesi.endSession(); }
   if (hasil.salah) return tolak(res, hasil.salah, hasil.kode);
+  if (hasil.bukti) kabariHasil(hasil.bukti);
   await catatAktivitas(req.user, `Pembayaran ${hasil.nama} dikonfirmasi, ${bulan ? `${bulan} bulan` : 'susulan cabang'}, ${rupiah(hasil.jumlah)}`);
   res.json({ success: true, message: `${hasil.nama} aktif sampai ${tanggal(hasil.sampai)}`, data: await Subscription.findById(id).lean() });
 });

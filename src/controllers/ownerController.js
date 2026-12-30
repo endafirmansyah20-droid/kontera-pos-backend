@@ -12,11 +12,7 @@ const jwt          = require('jsonwebtoken');
 const { hitungModalCabang, tanggalWIB } = require('../utils/modalHarian');
 const ipaymu = require('../utils/ipaymu');
 
-const REKENING = [
-  { bank: 'BCA',     no: '1093049059',     nama: 'Enda Firmansyah' },
-  { bank: 'Mandiri', no: '1250013988837',  nama: 'Enda Firmansyah' },
-  { bank: 'BRI',     no: '372701030137531',nama: 'Enda Firmansyah' },
-];
+const REKENING = require('../utils/rekening');
 
 const MAX_CABANG     = 15;
 
@@ -135,7 +131,9 @@ exports.getDashboard = async (req, res) => {
         hargaPerCabang: tarif.hargaTambahan, // harga menambah cabang
         hargaPertama: tarif.hargaPertama,
         rekening: REKENING,
-        qris: ipaymu.siap(),
+        qris: false, // aplikasi 1.8 ke bawah hanya bisa menampilkan gambar QR
+        qrisHalaman: ipaymu.siapUntuk(owner),
+        buktiTransfer: await require('../utils/buktiTransfer').untukOwner(owner._id),
         subscriptions: subs,
         tagihan: untukLayar(tagihan),
         tambah: { ...aturanTambah(mentah, tarif), batasCoba: BATAS_COBA },
@@ -2083,6 +2081,7 @@ exports.getOwnerNotifications = async (req, res) => {
       meta: { dibaca: p.dibaca },
       createdAt: p.createdAt,
     }));
+    pengumuman.push(...await require('../utils/buktiTransfer').untukLonceng(owner._id, now));
 
     if (!cabangs.length) {
       return res.json({ success: true, data: pengumuman, total: pengumuman.length });

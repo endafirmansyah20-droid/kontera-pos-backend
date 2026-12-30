@@ -3,7 +3,9 @@ const os     = require('os');
 const path   = require('path');
 const crypto = require('crypto');
 
-// Berisi {"va":"...","apiKey":"...","production":true}. Sengaja di LUAR folder repo.
+// Berisi {"va":"...","apiKey":"...","production":true,"untuk":["username"]}. Sengaja di LUAR folder repo.
+// `untuk`: username owner yang ditawari QRIS, atau "semua". Kosong = belum ditawarkan ke siapa pun.
+// Diisi lewat `node scripts/kunci-ipaymu.js`.
 // Tanpa file ini QRIS tidak ditawarkan, owner tetap bisa membayar lewat transfer.
 // Di mode asli, IP server dan domain kontera.id harus terdaftar di dashboard iPaymu.
 const LOKASI = process.env.IPAYMU_KUNCI || path.join(os.homedir(), 'kunci-kontera', 'ipaymu.json');
@@ -11,6 +13,7 @@ const KABAR = 'https://kontera.id/api/pembayaran/ipaymu';
 // iPaymu mewajibkan data pembeli. Dikirim kontak KonterA, supaya data owner tidak keluar.
 const PEMBELI = { name: 'KonterA', phone: '081288132147', email: 'konterapos@gmail.com' };
 const MENIT = 60000;
+const UMUR_JAM = 1; // halaman bayar, iPaymu hanya menerima hitungan jam
 
 let peringatan = '';
 const ingatkan = (teks) => { if (teks !== peringatan) { peringatan = teks; console.error('[ipaymu]', teks); } };
@@ -21,12 +24,17 @@ function kunci() {
   catch (err) { if (err.code !== 'ENOENT') ingatkan(`file kunci tidak bisa dibaca: ${err.code || 'isi tidak valid'}`); return null; }
   const va = String(k?.va || '').trim(), apiKey = String(k?.apiKey || '').trim();
   if (!va || !apiKey) { ingatkan('va atau apiKey belum diisi'); return null; }
-  if (k.production === true) return { va, apiKey, alamat: 'https://my.ipaymu.com' };
+  const { untuk } = k;
+  if (k.production === true) return { va, apiKey, untuk, alamat: 'https://my.ipaymu.com' };
   // Mode percobaan bisa "dibayar" tanpa uang sungguhan, jadi tidak boleh menyala di server toko.
   if (process.env.NODE_ENV === 'production') { ingatkan('kunci percobaan (Sandbox) tidak dipakai di server asli'); return null; }
-  return { va, apiKey, alamat: process.env.IPAYMU_ALAMAT || 'https://sandbox.ipaymu.com' };
+  return { va, apiKey, untuk, alamat: process.env.IPAYMU_ALAMAT || 'https://sandbox.ipaymu.com' };
 }
 const siap = () => !!kunci();
+const siapUntuk = (owner) => {
+  const untuk = kunci()?.untuk;
+  return untuk === 'semua' || (Array.isArray(untuk) && untuk.includes(owner.username));
+};
 
 const jamWib = () => new Date(Date.now() + 7 * 60 * MENIT).toISOString().replace(/\D/g, '').slice(0, 14);
 // Jam iPaymu selalu WIB, tanpa keterangan zona.
@@ -49,43 +57,48 @@ async function panggil(jalur, isi) {
   return d.Data;
 }
 
-async function ambilGambar(alamat) {
-  const u = new URL(alamat);
-  const tujuan = new URL(kunci().alamat);
-  if (u.host !== tujuan.host && !(u.protocol === 'https:' && u.hostname.endsWith('.ipaymu.com'))) throw new Error('alamat gambar QR tidak dikenal');
-  const r = await fetch(u, { signal: AbortSignal.timeout(15000) });
-  const jenis = (r.headers.get('content-type') || '').split(';')[0].trim();
-  const isi = Buffer.from(await r.arrayBuffer());
-  if (!r.ok || !['image/png', 'image/jpeg', 'image/svg+xml'].includes(jenis) || !isi.length || isi.length > 500000) throw new Error(`gambar QR tidak bisa diambil (${r.status} ${jenis})`);
-  return `data:${jenis};base64,${isi.toString('base64')}`;
-}
-
-// Masa berlaku QRIS ditentukan iPaymu. `menit` hanya batas terlama yang ditampilkan ke owner.
-async function buatQris({ orderId, jumlah, nama, menit }) {
-  const d = await panggil('payment/direct', {
-    ...PEMBELI, amount: jumlah, notifyUrl: KABAR, referenceId: orderId, comments: nama.slice(0, 50),
-    paymentMethod: 'qris', paymentChannel: 'mpm', feeDirection: 'MERCHANT',
+// Owner membayar di halaman iPaymu. QR yang tampil langsung di aplikasi (payment/direct) ditolak
+// iPaymu dengan "Suspicious buyer" untuk akun yang belum diberi izin khusus.
+async function buatHalaman({ orderId, jumlah, nama }) {
+  const kembali = `https://kontera.id/owner/cabang/bayar?nomor=${orderId}`;
+  const d = await panggil('payment', {
+    product: [nama], qty: ['1'], price: [String(jumlah)], description: [nama], referenceId: orderId,
+    returnUrl: kembali, cancelUrl: kembali, notifyUrl: KABAR, expired: UMUR_JAM,
+    buyerName: PEMBELI.name, buyerPhone: PEMBELI.phone, buyerEmail: PEMBELI.email,
+    paymentMethod: 'qris', feeDirection: 'MERCHANT',
   });
-  if (!d.TransactionId || !d.QrImage) throw new Error('jawaban iPaymu tidak berisi kode QR');
-  // Yang dibayar owner harus sama dengan tagihannya, tanpa tambahan biaya.
-  if (Number(d.Total) !== jumlah) throw new Error(`jumlah dari iPaymu berbeda (${d.Total})`);
-  const kini = Date.now(), habis = +dariWib(d.Expired);
-  return {
-    trxId: String(d.TransactionId), gambar: await ambilGambar(d.QrImage),
-    kedaluwarsa: new Date(habis > kini ? Math.min(habis, kini + menit * MENIT) : kini + 5 * MENIT),
-  };
+  const u = new URL(d.Url);
+  if (u.host !== new URL(kunci().alamat).host && !(u.protocol === 'https:' && u.hostname.endsWith('.ipaymu.com'))) throw new Error('alamat halaman bayar tidak dikenal');
+  return { halaman: u.href, kedaluwarsa: new Date(Date.now() + UMUR_JAM * 60 * MENIT) };
 }
 
-const KEADAAN = { 0: 'menunggu', 1: 'lunas', 6: 'lunas', 7: 'lunas', '-2': 'kedaluwarsa', 2: 'gagal', 3: 'gagal', 4: 'gagal', 5: 'gagal' };
-// 6 = uang sudah masuk, tapi belum bisa ditarik.
-async function status({ trxId, orderId }) {
-  if (!trxId) return { keadaan: 'tidakada' }; // QR tidak pernah jadi, tidak mungkin dibayar
+const LUNAS = [1, 6, 7]; // 6 = uang sudah masuk, tapi belum bisa ditarik
+const lunas = (t) => LUNAS.includes(Number(t.Status));
+const tanggalWib = (d) => new Date(+d + 7 * 60 * MENIT).toISOString().slice(0, 10);
+
+// Nomor transaksi baru ada setelah owner memilih QRIS di halaman iPaymu, dan bisa lebih dari satu
+// kalau diulang. Jadi dicari lewat nomor tagihan kita di riwayat iPaymu.
+async function cariLunas(orderId, sejak) {
+  for (let page = 1; page <= 25; page += 1) {
+    const d = await panggil('history', { date: 'created_at', startdate: tanggalWib(sejak), enddate: tanggalWib(Date.now()), orderBy: 'id', order: 'DESC', page, limit: 20 });
+    if (!Array.isArray(d.Transaction)) throw new Error('jawaban riwayat iPaymu tidak dikenal');
+    const t = d.Transaction.find(x => String(x.ReferenceId) === orderId && lunas(x));
+    if (t) return String(t.TransactionId);
+    if (page >= Number(d.Pagination?.total_pages || 1)) return '';
+  }
+  throw new Error('riwayat iPaymu terlalu panjang');
+}
+
+// null = belum dibayar. `diduga` = nomor transaksi dari kabar iPaymu, tetap dicocokkan dengan tagihannya.
+async function pembayaran({ orderId, createdAt }, diduga) {
+  const trxId = diduga || await cariLunas(orderId, createdAt);
+  if (!trxId) return null;
   const d = await panggil('transaction', { transactionId: trxId });
-  if (String(d.TransactionId) !== trxId || (d.ReferenceId && String(d.ReferenceId) !== orderId)) throw new Error('jawaban status untuk transaksi lain');
-  const keadaan = KEADAAN[d.Status];
-  if (!keadaan) throw new Error(`status iPaymu tidak dikenal (${d.Status})`);
+  if (String(d.TransactionId) !== trxId || String(d.ReferenceId) !== orderId) throw new Error('jawaban status untuk transaksi lain');
+  if (!lunas(d)) return null;
   const pada = dariWib(d.SuccessDate);
-  return { keadaan, jumlah: Number(d.Amount), dibayarPada: isNaN(pada) ? new Date() : pada };
+  // SubTotal = harga langganan. Amount bisa lebih besar karena biaya tambahan iPaymu ke pembeli.
+  return { trxId, jumlah: Number(d.SubTotal ?? d.Amount), dibayarPada: isNaN(pada) ? new Date() : pada };
 }
 
-module.exports = { siap, buatQris, status };
+module.exports = { siap, siapUntuk, buatHalaman, pembayaran };

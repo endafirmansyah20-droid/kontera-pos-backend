@@ -783,6 +783,7 @@ exports.getCabangSummary = async (req, res) => {
 exports.getRecentActivity = async (req, res) => {
   try {
     const Transaction = require('../models/Transaction');
+    const { judulTransaksi } = require('../utils/judulTransaksi');
     const owner = req.user;
 
     const parsed = parseInt(req.query.limit);
@@ -796,11 +797,11 @@ exports.getRecentActivity = async (req, res) => {
     const transactions = await Transaction.find({ cabang: { $in: cabangIds } })
       .sort('-transactionDate')
       .limit(limit)
-      .select('transactionDate total totalProfit type isVoid cashierName invoiceNumber cabang')
+      .select('transactionDate total totalProfit type isVoid cashierName invoiceNumber cabang items.productName items.category items.type items.quantity items.modalAmount items.sumberDanaLabel')
       .populate('cabang', 'nama kode')
       .lean();
 
-    res.json({ success: true, data: transactions });
+    res.json({ success: true, data: transactions.map(({ items, ...t }) => ({ ...t, judul: judulTransaksi(items), kategori: items?.[0]?.category || '', jenisItem: items?.[0]?.type || '' })) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

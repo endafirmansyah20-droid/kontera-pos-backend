@@ -2044,6 +2044,28 @@ exports.getOwnerReportsMonthlyDetail = async (req, res) => {
   }
 };
 
+// ── GET /api/owner/reports/monthly-detail/excel?year=&month=&cabang=<id> ──
+exports.getOwnerReportsMonthlyExcel = async (req, res) => {
+  try {
+    const scope = await scopeOwnerCabangs(req);
+    if (scope.error) return res.status(scope.error.status).json({ success: false, message: scope.error.message });
+    const month = Number(req.query.month), year = Number(req.query.year);
+    if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ success: false, message: 'Bulan tidak valid' });
+    }
+    req.cabangFilter = { cabang: { $in: scope.scopedCabangIds } };
+    const data = await require('./mainController').susunRincianBulan(req);
+    const cabang = req.query.cabang ? scope.allCabangs.find(c => c._id.equals(req.query.cabang)).nama : 'Semua Cabang';
+    const buffer = await require('../utils/excelRincianBulan').excelRincianBulan(data, cabang);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="laporan-${year}-${String(month).padStart(2, '0')}.xlsx"`);
+    res.send(Buffer.from(buffer));
+  } catch (err) {
+    console.error('[laporan-excel]', err.message);
+    return res.status(500).json({ success: false, message: 'Gagal membuat file Excel' });
+  }
+};
+
 // ── Notifikasi Owner (on-demand compute lintas 6 kategori) ──────
 // State-based, tidak menyimpan history. Semua query dibatasi cabang milik owner.
 exports.getOwnerNotifications = async (req, res) => {

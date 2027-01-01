@@ -8,7 +8,7 @@ const {
   getHourlyChart, getDashboardWidgets, getPenjualanAnalytics, toggleCabang, batalkanCabang,
   getServiceSummary, getServiceList, getServiceDetail, getServiceAnalytics, getServiceFinance,
   getClosingRiwayat, getClosingDetail,
-  getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly, getOwnerReportsMonthlyDetail,
+  getPembelianRiwayat, getPembelianDetail, getOwnerReportsMonthly, getOwnerReportsMonthlyDetail, getOwnerReportsMonthlyExcel,
   getOwnerNotifications, setTargetCabang, getModalHarian
 } = require('../controllers/ownerController');
 const {
@@ -57,6 +57,7 @@ router.get('/pembelian-riwayat',                  protect,         getPembelianR
 router.get('/pembelian/:id',                      protect,         getPembelianDetail);
 router.get('/reports/monthly',                    protect,         getOwnerReportsMonthly);
 router.get('/reports/monthly-detail',             protect,         getOwnerReportsMonthlyDetail);
+router.get('/reports/monthly-detail/excel',       protect,         getOwnerReportsMonthlyExcel);
 router.get('/notifications',                      protect,         getOwnerNotifications);
 router.post('/perangkat-notif',                   protect,         perangkatNotif.daftar);
 router.delete('/perangkat-notif',                 protect,         perangkatNotif.hapus);

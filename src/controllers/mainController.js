@@ -5,6 +5,7 @@ const Product     = require('../models/Product');
 const { Customer, Finance, Settings, StockLog } = require('../models/index');
 const { ubahSaldo, dalamTransaksi } = require('../utils/saldo');
 const { nilaiStokProduk } = require('../utils/nilaiStok');
+const { rincianPenjualan } = require('../utils/rincianPenjualan');
 const { tolak, PESAN_FITUR } = require('../utils/fitur');
 
 // GET chart data dengan pilihan range 7 hari atau 30 hari
@@ -683,8 +684,8 @@ exports.getMonthlyReport = async (req, res) => {
 };
 
 // ─── Detail Laporan 1 Bulan ───────────────────────────────────────────────
-exports.getMonthlyDetail = async (req, res) => {
-  try {
+// Dipakai layar dan unduhan Excel, supaya angkanya selalu sama.
+async function susunRincianBulan(req) {
     const year  = parseInt(req.query.year)  || new Date().getFullYear();
     const month = parseInt(req.query.month) || new Date().getMonth() + 1;
 
@@ -702,6 +703,7 @@ exports.getMonthlyDetail = async (req, res) => {
       topProduk,
       financeRecords,
       modeAgg,
+      rincianJenis,
     ] = await Promise.all([
       // Transaksi per hari
       Transaction.aggregate([
@@ -774,6 +776,9 @@ exports.getMonthlyDetail = async (req, res) => {
           count: { $sum: 1 },
         }}
       ]),
+
+      // Per jenis, lalu per kategori dan per operator
+      rincianPenjualan(txMatch),
     ]);
 
     // Hitung total dari semua tx
@@ -806,20 +811,24 @@ exports.getMonthlyDetail = async (req, res) => {
     }
     const breakdownMode = ['ritel', 'grosir'].map(mode => ({ mode, ...modeTotals[mode] }));
 
-    res.json({
-      success: true,
-      data: {
+    return {
         year, month,
         ringkasan: { omset, labaKotor, pemasukan, pengeluaran, labaBersih, jumlahTx: allTx.length },
         harian,
         byKategoriProduk,
+        rincianJenis,
         byPayment,
         topProduk,
         breakdownMode,
         keuangan: financeRecords.map(f => ({ type: f._id.type, category: f._id.category, total: f.total, count: f.count }))
           .sort((a, b) => b.total - a.total),
-      }
-    });
+    };
+}
+exports.susunRincianBulan = susunRincianBulan;
+
+exports.getMonthlyDetail = async (req, res) => {
+  try {
+    res.json({ success: true, data: await susunRincianBulan(req) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

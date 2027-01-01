@@ -9,6 +9,7 @@ const { Customer, Settings } = require('../models/index');
 const { ulangiJikaInvoiceBentrok } = require('../utils/nomorKembar');
 const { dalamTransaksi } = require('../utils/saldo');
 const { selaraskanServis, catatKeuangan, ubahKeuangan, hapusKeuangan } = require('../utils/servisRetail');
+const { kabariMinus } = require('../utils/notifMinus');
 
 // Cara bayar hanya diterapkan pada uang yang digabung ke retail; kolomnya diisi server.
 const pisahBayar = ({ paymentMethod, akunId, akunBayar, digabung, ...isi }) => ({
@@ -148,6 +149,7 @@ exports.create = async (req, res) => {
     });
 
     res.status(201).json({ success: true, data: saved });
+    if (saved.partsCost > saved.totalCost) kabariMinus({ servisRef: saved._id }, req.user);
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   } finally {
@@ -157,6 +159,7 @@ exports.create = async (req, res) => {
 
 // PUT /api/service/:id — update (termasuk ganti status)
 exports.update = async (req, res) => {
+  const mulai = new Date();
   const session = await mongoose.startSession();
   try {
     let doc;
@@ -257,6 +260,8 @@ exports.update = async (req, res) => {
     if (!doc) return res.status(404).json({ success: false, message: 'Tidak ditemukan' });
     req.app.get('io')?.emit('saldoUpdated');
     res.json({ success: true, data: doc });
+    // `mulai`: hanya kalau baru menjadi minus oleh perubahan ini, supaya tidak dikabarkan berulang.
+    if (doc.partsCost > doc.totalCost) kabariMinus({ servisRef: doc._id, minusSejak: { $gte: mulai } }, req.user);
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
   } finally {

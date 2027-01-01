@@ -42,6 +42,7 @@ const transactionSchema = new mongoose.Schema({
   discount: { type: Number, default: 0 },
   total: { type: Number, required: true },
   totalProfit: { type: Number, default: 0 },
+  minusSejak: { type: Date }, // sejak kapan labanya minus; kosong = tidak minus. Untuk notifikasi Owner
   
   paymentMethod: { type: String, enum: ['cash', 'qris', 'transfer', 'hutang', 'campuran'], default: 'cash' },
   // Terisi hanya kalau paymentMethod 'campuran': tunai + sisa = total.
@@ -83,6 +84,17 @@ const transactionSchema = new mongoose.Schema({
     nominal:   { type: Number }    // nominal transfer (opsional)
   }
 }, { timestamps: true });
+
+// Hanya transaksi minus yang masuk indeks ini, jadi kecil dan lonceng Owner tetap cepat.
+transactionSchema.index({ cabang: 1, minusSejak: 1 }, { partialFilterExpression: { minusSejak: { $exists: true } } });
+
+// Berlaku untuk transaksi baru, hasil edit, dan servis yang digabung. Dibulatkan supaya sisa
+// pecahan modal rata-rata (misalnya -0,0000001) tidak dianggap minus.
+transactionSchema.pre('save', function() {
+  if (!this.isModified('totalProfit')) return;
+  if (Math.round(this.totalProfit) >= 0) this.minusSejak = undefined;
+  else if (!this.minusSejak) this.minusSejak = this.isNew ? this.transactionDate : new Date();
+});
 
 // Auto generate invoice number
 // Helper: singkat kode cabang jadi 3-4 huruf kapital

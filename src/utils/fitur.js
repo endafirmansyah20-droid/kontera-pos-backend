@@ -141,6 +141,7 @@ function bersihkan(v, izin, barang) {
   if (Array.isArray(v)) return v.forEach(x => bersihkan(x, izin, barang));
   if (!v || typeof v !== 'object') return undefined;
   const fisik = barang || BARANG.has(v.type);
+  if (!izin.laba) delete v.minusSejak; // adanya kolom ini sudah memberi tahu bahwa transaksinya rugi
   // Peringatan "harga di bawah modal" di kasir tetap jalan tanpa membuka angka modalnya.
   if (!izin.modal && v.type === 'fisik' && v.currentPurchasePrice > 0) {
     v.rugiEcer = v.sellPrice < v.currentPurchasePrice;

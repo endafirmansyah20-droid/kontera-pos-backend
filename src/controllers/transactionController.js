@@ -12,6 +12,7 @@ const { ulangiJikaInvoiceBentrok } = require('../utils/nomorKembar');
 const { susunCampuran, catatCampuran } = require('../utils/bayarCampuran');
 const { PESAN_DARI_SERVIS } = require('../utils/servisRetail');
 const { batalkanPiutang, sesuaikanPiutang, cariPiutang } = require('../utils/piutangTransaksi');
+const { kabariMinus } = require('../utils/notifMinus');
 const { Customer, Finance, StockLog } = require('../models/index');
 
 // Saldo yang dikoreksi saat batal/edit harus milik cabang transaksi itu. Kalau akunnya
@@ -242,6 +243,7 @@ exports.createTransaction = async (req, res) => {
 
     const populated = await Transaction.findById(transaction._id).populate('customer', 'name phone');
     res.status(201).json({ success: true, data: populated, earnedPoints });
+    if (transaction.minusSejak) kabariMinus({ _id: transaction._id }, req.user);
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
   } finally {
@@ -797,6 +799,7 @@ exports.editItemTransaksi = async (req, res) => {
 
     // ── Recalculate total transaksi ───────────────────────
     const totalLama = transaction.total;
+    const sudahMinus = Math.round(transaction.totalProfit) < 0;
     transaction.subtotal    = transaction.items.reduce((s, i) => s + i.subtotal, 0);
     transaction.total       = transaction.subtotal - (transaction.discount || 0);
     transaction.totalProfit = transaction.items.reduce((s, i) => s + (i.profit || 0), 0) - (transaction.discount || 0);
@@ -853,6 +856,7 @@ exports.editItemTransaksi = async (req, res) => {
     }
 
     res.json({ success: true, data: transaction, message: 'Transaksi berhasil diupdate' });
+    if (!sudahMinus && transaction.minusSejak) kabariMinus({ _id: transaction._id }, req.user);
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

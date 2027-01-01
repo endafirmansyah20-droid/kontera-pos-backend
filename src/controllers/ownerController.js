@@ -2056,6 +2056,7 @@ exports.getOwnerNotifications = async (req, res) => {
     const { Finance }        = require('../models');
     const { cekHargaRugi }   = require('../utils/hargaRugi');
     const { sejakMenipis }   = require('../utils/sejakMenipis');
+    const { ambilMinus, susunPesan } = require('../utils/notifMinus');
 
     const owner = req.user;
     const now   = new Date();
@@ -2092,7 +2093,7 @@ exports.getOwnerNotifications = async (req, res) => {
     const cabangMap  = new Map(cabangs.map(c => [String(c._id), c]));
     const cabangName = (id) => cabangMap.get(String(id))?.nama || '-';
 
-    const [subs, lowStock, voids, servicesPending, piutangs, closings, pengajuanIzin, pengajuanLembur, produkBerstok] = await Promise.all([
+    const [subs, lowStock, voids, servicesPending, piutangs, closings, pengajuanIzin, pengajuanLembur, produkBerstok, transaksiMinus] = await Promise.all([
       // (a) Langganan semua cabang, dihitung jadi satu tagihan
       langgananOwner(owner._id),
 
@@ -2169,6 +2170,9 @@ exports.getOwnerNotifications = async (req, res) => {
         isActive: true,
         stock: { $gt: 0 },
       }).select('code name type stock purchasePrice sellPrice hargaGrosir stockBatches cabang createdAt').lean(),
+
+      // (k) Transaksi yang labanya minus, 7 hari terakhir
+      ambilMinus(owner._id, cabangIds, sevenDaysAgo),
     ]);
 
     const items = [...pengumuman];
@@ -2274,6 +2278,24 @@ exports.getOwnerNotifications = async (req, res) => {
         message: `${nama.length > 1 ? `${nama.slice(0, 5).join(', ')}${nama.length > 5 ? `, dan ${nama.length - 5} lainnya` : ''}. ` : ''}Sekarang sudah tidak ${r.keadaan}.`,
         meta: { cabangId: r.cabang, cabangNama: cabangName(r.cabang) },
         createdAt: r.createdAt,
+      });
+    }
+
+    // (k) Transaksi minus. Hilang sendiri kalau dibatalkan atau harganya dibetulkan.
+    for (const t of transaksiMinus) {
+      const pesan = susunPesan(t, cabangName(t.cabang));
+      items.push({
+        id: `minus-${t._id}`,
+        type: 'profit_minus',
+        severity: 'danger',
+        title: pesan.judul,
+        message: pesan.isi,
+        meta: {
+          cabangId: t.cabang, cabangNama: cabangName(t.cabang),
+          transaksiId: t._id, invoiceNumber: t.invoiceNumber,
+          cashierName: t.cashierName, totalProfit: t.totalProfit,
+        },
+        createdAt: t.minusSejak,
       });
     }
 
